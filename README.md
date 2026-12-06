@@ -42,7 +42,8 @@ Shopify admin → Settings → Notifications → Sender email / customer email f
 ### 3. n8n
 1. Workflows → **Import from File** → `n8n/comms-platform.workflow.json`
 2. Create 3 credentials and select them on the nodes that show a warning:
-   - **Gmail OAuth2** (nodes: `Gmail inbound`, `Send email`)
+   - **Gmail OAuth2** (nodes: `Gmail inbound` and the history scan; it only *reads*)
+   - **SMTP** for your official Zoho address, named "Zoho SMTP" (node `Send email`): host `smtp.zoho.com` (`smtp.zoho.eu` / `.in` / `.com.au` depending on your Zoho region), port `465`, SSL on, user = your full Zoho address, password = a Zoho **app-specific password** (Zoho → Security → App passwords)
    - **Postgres** pointing at the comms DB (every `Postgres` node except `Lookup order`; name it "Railway Postgres")
    - **Postgres** pointing at the finance DB (the two `Lookup order` nodes; name it "Finance Postgres")
    - **OpenAI API** (the two `OpenAI model` nodes under each `AI draft` agent). Needs an OpenAI API key with billing enabled.
@@ -64,3 +65,6 @@ Open the Railway URL in **Safari → Share → Add to Home Screen**. There is no
 - The app has no login and there is no API key. **Anyone who knows the app URL, or your n8n webhook path, can read your customers' emails and send replies**, so keep both private and make the webhook path long and random.
 - If the AI call fails, the card still appears with an empty draft and a note; tap **Redraft**.
 - Shopify-number matching uses `mcf_order_mapping` (limited detail). Add a Shopify node in the lookup step if you want line items for Shopify-only orders.
+
+### Sending from Zoho
+Replies go out from your official Zoho address, with `Reply-To` set to your Gmail. Edit the two constants in the `Mail settings (EDIT ME)` node: `FROM` (your Zoho address or an alias on that account) and `REPLY_TO` (the Gmail that receives Shopify's forwards). A customer's answer lands in Gmail as a new thread; the board attaches it to their open "Order ID" conversation by email address.

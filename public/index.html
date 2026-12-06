@@ -153,7 +153,7 @@ function toast(msg, ms = 2600) { const t = $('toast'); t.textContent = msg; t.cl
 
 async function api(action, payload = {}) {
   const r = await fetch('/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, ...payload }) });
-  if (r.status === 401) throw new Error('Backend rejected the request (check API_KEY on the server matches n8n)');
+  if (r.status === 404) throw new Error('n8n webhook not found: is the workflow Active and N8N_WEBHOOK_PATH correct?');
   if (!r.ok) throw new Error('Server error ' + r.status);
   return r.json();
 }

@@ -6,9 +6,10 @@ const path = require('path');
 const app = express();
 const PORT = process.env.PORT || 3000;
 const N8N_URL = (process.env.N8N_URL || 'http://localhost:5678').replace(/\/$/, '');
-const WEBHOOK = `${N8N_URL}/webhook/comms-api`;
-// Secret shared with the n8n "Check API key" node. Kept on the server so the browser never needs it.
-const API_KEY = process.env.API_KEY || '';
+// The n8n webhook path doubles as the secret: set it to a long random string in the n8n Webhook node
+// and the same value here. The browser never sees it.
+const WEBHOOK_PATH = (process.env.N8N_WEBHOOK_PATH || 'comms-api').replace(/^\/+/, '');
+const WEBHOOK = `${N8N_URL}/webhook/${WEBHOOK_PATH}`;
 
 app.disable('x-powered-by');
 app.get('/health', (_req, res) => res.json({ ok: true }));
@@ -17,7 +18,7 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
   try {
     const r = await fetch(WEBHOOK, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': API_KEY },
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify(req.body || {}),
       signal: AbortSignal.timeout(100000),
     });
@@ -28,4 +29,4 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
-app.listen(PORT, '0.0.0.0', () => console.log(`Comms app on :${PORT} -> ${WEBHOOK}`));
+app.listen(PORT, '0.0.0.0', () => console.log(`Comms app on :${PORT} -> ${N8N_URL}/webhook/<path>`));

@@ -41,7 +41,7 @@ Shopify admin → Settings → Notifications → Sender email / customer email f
 2. Create 3 credentials and select them on the nodes that show a warning:
    - **Gmail OAuth2** (nodes: `Gmail inbound`, `Send email`)
    - **Postgres** pointing at the Railway DB (all `Postgres` nodes; name it "Railway Postgres")
-   - **Anthropic API** (the two `AI draft` nodes)
+   - **Header Auth** for Anthropic (the two `AI draft` nodes): Name `x-api-key`, Value = your Anthropic API key (`sk-ant-api03-…`). Name the credential "Anthropic key".
 3. Open node **Check API key** and replace `CHANGE_ME_API_KEY` with a long random string. Set the same value as `API_KEY` on the Railway app service.
 4. Optional: in the two `Build prompt` nodes edit `BRAND` and `POLICY` (your rules for when to replace / refund / return). Keep both copies in sync.
 5. **Activate** the workflow. The production webhook is `https://<your-n8n>/webhook/comms-api`.

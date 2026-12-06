@@ -1,6 +1,6 @@
 -- Comms platform schema. Safe to re-run (idempotent).
--- Run it in the SAME Railway Postgres that holds amazon_orders / amazon_order_lines,
--- because the n8n workflow looks orders up there.
+-- Run it in the Railway Postgres you use for the board (credential "Railway Postgres").
+-- Orders are looked up in the finance database via the separate "Finance Postgres" credential.
 
 CREATE TABLE IF NOT EXISTS comms_conversations (
   id                 SERIAL PRIMARY KEY,

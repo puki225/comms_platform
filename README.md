@@ -33,8 +33,11 @@ Shopify ──forward──▶ Gmail ──▶ n8n ──▶ Postgres ◀── 
 ### 1. Database
 Run `sql/schema.sql` in the **same Railway Postgres** (re-running it upgrades an older install to support History) that has `amazon_orders` / `amazon_order_lines` (Railway → Postgres → Data → Query, or `psql $DATABASE_URL -f sql/schema.sql`). The workflow reads these existing tables: `amazon_orders`, `amazon_order_lines`, `amazon_customer_returns`, `mcf_order_mapping`.
 
+### 1b. Clean out unrelated emails (only if the database already filled up with everything)
+Run `sql/cleanup-noise.sql` (step 1 shows counts, step 2 deletes everything that isn't a "New customer message" thread).
+
 ### 2. Shopify → Gmail
-Shopify admin → Settings → Notifications → Sender email / customer email forwarding → your Gmail. Contact-form mail comes from Shopify with the customer in *Reply-To*; the workflow handles that.
+Shopify admin → Settings → Notifications → Sender email / customer email forwarding → your Gmail. Only **Shopify contact-form emails** (subject `New customer message on …`, from `mailer@shopify.com`) and **customers' replies** to them (subject `Re: New customer message …`) are picked up; everything else in the inbox is ignored. The customer's name, email and message are read from the form's `Name:` / `Email:` / `Body:` fields. If your Shopify notifications use another language, change the phrase in the `Gmail inbound` filter and in the history `Config` node.
 
 ### 3. n8n
 1. Workflows → **Import from File** → `n8n/comms-platform.workflow.json`

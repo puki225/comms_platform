@@ -14,11 +14,17 @@ const WEBHOOK = `${N8N_URL}/webhook/${WEBHOOK_PATH}`;
 
 // ---- Postgres (the COMMS database only: the one holding comms_conversations) -------------------
 let pool = null;
+// Either DATABASE_URL (one connection string) or the separate PGHOST / PGPORT / PGUSER / PGPASSWORD / PGDATABASE
+// variables (safer when the password has special characters like @ # / ?).
+const DB_CONFIGURED = () => !!(process.env.DATABASE_URL || process.env.PGHOST);
 function getPool() {
-  if (pool || !process.env.DATABASE_URL) return pool;
+  if (pool || !DB_CONFIGURED()) return pool;
   const { Pool } = require('pg');
-  const local = /localhost|127\.0\.0\.1|\.railway\.internal/.test(process.env.DATABASE_URL);
-  pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3, ssl: local || process.env.PGSSL === 'off' ? false : { rejectUnauthorized: false } });
+  const host = process.env.DATABASE_URL || process.env.PGHOST;
+  const local = /localhost|127\.0\.0\.1|\.railway\.internal/.test(host);
+  const opts = { max: 3, ssl: local || process.env.PGSSL === 'off' ? false : { rejectUnauthorized: false } };
+  if (process.env.DATABASE_URL) opts.connectionString = process.env.DATABASE_URL.trim().replace(/^["']|["']$/g, '');
+  pool = new Pool(opts);
   pool.on('error', (e) => console.error('pg pool error', e.message));
   return pool;
 }
@@ -78,7 +84,7 @@ async function consolidate(db) {
 const app = express();
 app.disable('x-powered-by');
 app.get('/health', async (_req, res) => {
-  const out = { ok: true, db: !!process.env.DATABASE_URL };
+  const out = { ok: true, db: DB_CONFIGURED() };
   const db = getPool();
   if (db) {
     try {
@@ -105,7 +111,7 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
     // ---- answered here (database only) ----
     if (body.action === 'related' || body.action === 'merge') {
       const db = getPool();
-      if (!db) return res.status(501).json({ error: 'DATABASE_URL is not set on this service' });
+      if (!db) return res.status(501).json({ error: 'DATABASE_URL (or PGHOST/PGUSER/PGPASSWORD/PGDATABASE) is not set on this service' });
       const id = parseInt(body.id, 10);
       if (!Number.isInteger(id)) return res.status(400).json({ error: 'id required' });
       if (body.action === 'related') return res.json({ related: await relatedCount(db, id) });
@@ -123,5 +129,5 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
-if (require.main === module) app.listen(PORT, '0.0.0.0', () => console.log(`Comms app on :${PORT} -> ${N8N_URL}/webhook/<path> | db ${process.env.DATABASE_URL ? 'on' : 'off'}`));
+if (require.main === module) app.listen(PORT, '0.0.0.0', () => console.log(`Comms app on :${PORT} -> ${N8N_URL}/webhook/<path> | db ${DB_CONFIGURED() ? 'on' : 'off'}`));
 module.exports = { app, mergeInto, relatedCount, consolidate };

@@ -71,7 +71,7 @@ Replies go out from your official Zoho address, with `Reply-To` set to your Gmai
 
 ### One ticket per customer (handled by the Railway app + Postgres, not n8n)
 The app's server joins tickets itself, straight in the comms database, so changing it never needs a workflow re-import:
-- **Automatic:** every time the board loads, open tickets (Inbound / Order ID) from the same email address are folded into the most recently active one. Done tickets, History and mail from `@shopify.com` are left alone.
+- **Automatic:** every time the board loads, all tickets (Inbound, Order ID and Done) from the same email address are folded into the most recently active one; if any of them was still open the merged ticket is open. History and mail from `@shopify.com` are left alone.
 - **Manual:** open a ticket; if the same email has other tickets a box shows "N other tickets from this email" and **Merge into this ticket** folds them all in (Done ones too). Tap **Match** afterwards to refresh the AI draft.
 
 This needs one Railway variable on the app service: `DATABASE_URL` = the connection string of the **comms** Postgres (the one with `comms_conversations`; on Railway use a reference variable, e.g. `${{Postgres.DATABASE_URL}}`). Without it everything else still works and the merge box simply does not appear.

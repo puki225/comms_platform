@@ -30,11 +30,11 @@ async function mergeInto(db, targetId, includeDone) {
   const c = await db.connect();
   try {
     await c.query('BEGIN');
-    const t = (await c.query('SELECT id, lower(customer_email) AS em, status FROM comms_conversations WHERE id = $1 FOR UPDATE', [targetId])).rows[0];
+    const t = (await c.query('SELECT id, lower(trim(customer_email)) AS em, status FROM comms_conversations WHERE id = $1 FOR UPDATE', [targetId])).rows[0];
     if (!t) { await c.query('ROLLBACK'); return { id: targetId, merged: 0, messages: 0 }; }
     const others = (await c.query(
       `SELECT id, status FROM comms_conversations
-       WHERE id <> $1 AND lower(customer_email) = $2 AND status <> 'history' AND ($3 OR status <> 'done') FOR UPDATE`,
+       WHERE id <> $1 AND lower(trim(customer_email)) = $2 AND status <> 'history' AND ($3 OR status <> 'done') FOR UPDATE`,
       [t.id, t.em, includeDone])).rows;
     if (!others.length) { await c.query('ROLLBACK'); return { id: t.id, merged: 0, messages: 0 }; }
     const ids = others.map((o) => o.id);
@@ -58,19 +58,20 @@ async function mergeInto(db, targetId, includeDone) {
 async function relatedCount(db, id) {
   const r = await db.query(
     `SELECT count(*)::int AS n FROM comms_conversations o, comms_conversations c
-     WHERE c.id = $1 AND o.id <> c.id AND o.status <> 'history' AND lower(o.customer_email) = lower(c.customer_email)`, [id]);
+     WHERE c.id = $1 AND o.id <> c.id AND o.status <> 'history' AND lower(trim(o.customer_email)) = lower(trim(c.customer_email))`, [id]);
   return r.rows[0].n;
 }
 
-// Automatic: one open ticket per customer (the most recently active one survives).
+// Automatic: one ticket per customer email, Done ones included (the most recently active one survives;
+// if any of the folded tickets was still open, the result is open).
 async function consolidate(db) {
   const groups = (await db.query(
     `SELECT (array_agg(id ORDER BY last_message_at DESC, id DESC))[1] AS keep
      FROM comms_conversations
-     WHERE status IN ('inbound', 'needs_order_id') AND customer_email NOT ILIKE $1
-     GROUP BY lower(customer_email) HAVING count(*) > 1`, [SHOPIFY_SENDER])).rows;
+     WHERE status <> 'history' AND customer_email NOT ILIKE $1
+     GROUP BY lower(trim(customer_email)) HAVING count(*) > 1`, [SHOPIFY_SENDER])).rows;
   let merged = 0;
-  for (const g of groups) merged += (await mergeInto(db, g.keep, false)).merged;
+  for (const g of groups) merged += (await mergeInto(db, g.keep, true)).merged;
   return merged;
 }
 

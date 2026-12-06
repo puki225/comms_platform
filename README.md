@@ -41,7 +41,7 @@ Shopify admin → Settings → Notifications → Sender email / customer email f
 2. Create 3 credentials and select them on the nodes that show a warning:
    - **Gmail OAuth2** (nodes: `Gmail inbound`, `Send email`)
    - **Postgres** pointing at the Railway DB (all `Postgres` nodes; name it "Railway Postgres")
-   - **Header Auth** for Anthropic (the two `AI draft` nodes): Name `x-api-key`, Value = your Anthropic API key (`sk-ant-api03-…`). Name the credential "Anthropic key".
+   - **OpenAI API** (the two `OpenAI model` nodes under each `AI draft` agent). Needs an OpenAI API key with billing enabled.
 3. Open node **Check API key** and replace `CHANGE_ME_API_KEY` with a long random string. Set the same value as `API_KEY` on the Railway app service.
 4. Optional: in the two `Build prompt` nodes edit `BRAND` and `POLICY` (your rules for when to replace / refund / return). Keep both copies in sync.
 5. **Activate** the workflow. The production webhook is `https://<your-n8n>/webhook/comms-api`.
@@ -56,7 +56,7 @@ New service from this repo. Variables: `N8N_URL=https://<your-n8n-host>` (no tra
 Open the Railway URL in **Safari → Share → Add to Home Screen**. There is no login screen: the server adds `API_KEY` when it talks to n8n.
 
 ## Costs & safety notes
-- Proposals use `claude-sonnet-5-5`, clarification emails `claude-haiku-5-5` (set in `Build prompt`). One call per inbound email.
+- The AI is an n8n **AI Agent** node with an **OpenAI Chat Model** attached (default `gpt-4o`, JSON output). Change the model by opening the `OpenAI model` node. The system prompt is built in `Build prompt` (brand, policy and wording live there) and passed to the agent. One call per inbound email.
 - The app has no login. `API_KEY` only stops people calling the n8n webhook directly. **Anyone who knows the app URL can read your customers' emails and send replies**, so keep the URL private.
 - If the AI call fails, the card still appears with an empty draft and a note; tap **Redraft**.
 - Shopify-number matching uses `mcf_order_mapping` (limited detail). Add a Shopify node in the lookup step if you want line items for Shopify-only orders.

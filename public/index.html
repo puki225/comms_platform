@@ -93,13 +93,6 @@ textarea#reply{width:100%;min-height:180px;padding:12px;border-radius:14px;borde
 .sh-foot .btn.primary{flex:2}
 .toast{position:fixed;left:50%;bottom:calc(90px + var(--safe-b));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;z-index:50;display:none;max-width:90%}
 .toast.on{display:block}
-.login{position:fixed;inset:0;z-index:60;background:var(--bg);display:none;place-items:center;padding:24px}
-.login.on{display:grid}
-.login form{width:100%;max-width:360px}
-.login h2{margin:0 0 6px}
-.login p{color:var(--mute);margin:0 0 14px}
-.login input{width:100%;padding:13px;border-radius:12px;border:1px solid var(--line);background:var(--card);margin-bottom:10px}
-.login .btn{width:100%}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:r .7s linear infinite;vertical-align:-2px;margin-right:6px}
 @keyframes r{to{transform:rotate(360deg)}}
 /* desktop: real kanban */
@@ -117,7 +110,6 @@ textarea#reply{width:100%;min-height:180px;padding:12px;border-radius:14px;borde
   <header>
     <h1>Comms</h1>
     <button class="icon-btn" id="btn-refresh" aria-label="Refresh">↻</button>
-    <button class="icon-btn" id="btn-key" aria-label="Access key">⚙︎</button>
   </header>
   <nav class="tabs" id="tabs"></nav>
   <main id="board"></main>
@@ -133,14 +125,6 @@ textarea#reply{width:100%;min-height:180px;padding:12px;border-radius:14px;borde
 </section>
 
 <div class="toast" id="toast"></div>
-<div class="login" id="login">
-  <form id="login-form">
-    <h2>Comms</h2>
-    <p>Enter your access key (the one you set in the n8n "Check API key" node).</p>
-    <input id="key-input" type="password" autocomplete="current-password" placeholder="Access key" required>
-    <button class="btn primary" type="submit">Continue</button>
-  </form>
-</div>
 
 <script>
 const COLS = [
@@ -150,7 +134,7 @@ const COLS = [
   { id: 'history', label: 'History' },
 ];
 const ACTIONS = { replacement: 'Replacement', refund: 'Refund', return: 'Return' };
-const S = { key: localStorage.getItem('comms_key') || '', items: [], hist: { items: [], total: 0, q: '' }, tab: 'inbound', open: null, detail: null, choice: null, edits: {}, busy: false, armed: false };
+const S = { items: [], hist: { items: [], total: 0, q: '' }, tab: 'inbound', open: null, detail: null, choice: null, edits: {}, busy: false, armed: false };
 
 const $ = (id) => document.getElementById(id);
 function h(tag, attrs, ...kids) {
@@ -168,15 +152,14 @@ const ago = (iso) => {
 function toast(msg, ms = 2600) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), ms); }
 
 async function api(action, payload = {}) {
-  const r = await fetch('/api', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': S.key }, body: JSON.stringify({ action, ...payload }) });
-  if (r.status === 401) { $('login').classList.add('on'); throw new Error('Wrong access key'); }
+  const r = await fetch('/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, ...payload }) });
+  if (r.status === 401) throw new Error('Backend rejected the request (check API_KEY on the server matches n8n)');
   if (!r.ok) throw new Error('Server error ' + r.status);
   return r.json();
 }
 
 /* ---------- board ---------- */
 async function load(quiet) {
-  if (!S.key) { $('login').classList.add('on'); return; }
   try { const r = await api('board'); S.items = r.conversations || []; S.hist.total = Number(r.history_total) || 0; renderBoard(); if (S.tab === 'history' && !S.hist.items.length) loadHistory(true); }
   catch (e) { if (!quiet) toast(e.message); }
 }
@@ -353,8 +336,6 @@ async function closeNoReply() {
 /* ---------- boot ---------- */
 $('sh-back').onclick = closeSheet;
 $('btn-refresh').onclick = () => { load(); toast('Refreshing…', 900); };
-$('btn-key').onclick = () => { $('key-input').value = ''; $('login').classList.add('on'); };
-$('login-form').onsubmit = (e) => { e.preventDefault(); S.key = $('key-input').value.trim(); localStorage.setItem('comms_key', S.key); $('login').classList.remove('on'); load(); };
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !S.open) load(true); });
 setInterval(() => { if (!document.hidden && !S.open && !S.busy) load(true); }, 45000);
 load();

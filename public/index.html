@@ -238,7 +238,8 @@ async function openConv(id) {
   S.open = id; S.detail = null; S.edits = {}; S.armed = false;
   $('sheet').classList.add('on'); renderSheet();
   try {
-    S.detail = (await api('get', { id })).result;
+    S.detail = (await api('get', { id })).result; S.related = 0;
+    api('related', { id }).then((r) => { if (S.open === id) { S.related = r.related || 0; if (S.related) renderSheet(); } }).catch(() => {});
     const c = S.detail.conversation;
     S.choice = c.drafts ? (c.recommended_action && c.drafts[c.recommended_action] !== undefined ? c.recommended_action : Object.keys(c.drafts)[0]) : null;
     renderSheet();
@@ -289,7 +290,7 @@ function renderSheet() {
   for (const m of S.detail.messages) body.append(h('div', { class: 'msg ' + m.direction }, h('small', {}, (m.direction === 'in' ? 'Customer' : 'You') + ' · ' + new Date(m.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })), m.body));
 
   if (c.order_json) body.append(orderBox(c));
-  const rel = Number(S.detail.related) || 0;
+  const rel = Number(S.related) || 0;
   if (rel > 0 && !hist) body.append(h('div', { class: 'box' }, h('h3', {}, rel + ' other ticket' + (rel > 1 ? 's' : '') + ' from this email'),
     h('p', { class: 'reasoning' }, 'Join them into this one: all messages in a single conversation, the other cards disappear.'),
     h('button', { class: 'btn', id: 'merge', disabled: S.busy, onclick: mergeTickets }, 'Merge into this ticket')));
@@ -327,7 +328,7 @@ async function mergeTickets() {
   const b = $('merge'); b.disabled = true; b.replaceChildren(h('span', { class: 'spin' }), 'Merging…');
   try {
     const r = await api('merge', { id: S.open }) || {};
-    S.detail = (await api('get', { id: S.open })).result; S.edits = {};
+    S.detail = (await api('get', { id: S.open })).result; S.edits = {}; S.related = 0;
     toast('Merged ' + (r.merged || 0) + ' ticket(s). Tap Match to refresh the draft', 4500); renderSheet();
   } catch (e) { b.disabled = false; b.textContent = 'Merge into this ticket'; toast('Merge failed: ' + e.message, 5000); }
 }

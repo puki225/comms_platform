@@ -69,5 +69,9 @@ Open the Railway URL in **Safari → Share → Add to Home Screen**. There is no
 ### Sending from Zoho
 Replies go out from your official Zoho address, with `Reply-To` set to your Gmail. Edit the two constants in the `Mail settings (EDIT ME)` node: `FROM` (your Zoho address or an alias on that account) and `REPLY_TO` (the Gmail that receives Shopify's forwards). A customer's answer lands in Gmail as a new thread; the board attaches it to their open "Order ID" conversation by email address.
 
-### One ticket per customer
-A new email from someone who already has an open ticket (Inbound or Order ID, matched by their email address) is added to that ticket instead of creating a second card. For tickets that already exist as duplicates, open one and tap **Merge into this ticket**: every other non-History ticket from the same email is folded into it, then re-draft (**Match**) to refresh the AI reply. If you re-import the workflow, the new `Merge tickets` node (action `merge`) comes with it.
+### One ticket per customer (handled by the Railway app + Postgres, not n8n)
+The app's server joins tickets itself, straight in the comms database, so changing it never needs a workflow re-import:
+- **Automatic:** every time the board loads, open tickets (Inbound / Order ID) from the same email address are folded into the most recently active one. Done tickets, History and mail from `@shopify.com` are left alone.
+- **Manual:** open a ticket; if the same email has other tickets a box shows "N other tickets from this email" and **Merge into this ticket** folds them all in (Done ones too). Tap **Match** afterwards to refresh the AI draft.
+
+This needs one Railway variable on the app service: `DATABASE_URL` = the connection string of the **comms** Postgres (the one with `comms_conversations`; on Railway use a reference variable, e.g. `${{Postgres.DATABASE_URL}}`). Without it everything else still works and the merge box simply does not appear.

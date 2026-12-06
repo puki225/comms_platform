@@ -31,7 +31,7 @@ Shopify ──forward──▶ Gmail ──▶ n8n ──▶ Postgres ◀── 
 ## Setup
 
 ### 1. Database
-Run `sql/schema.sql` in the **same Railway Postgres** (re-running it upgrades an older install to support History) that has `amazon_orders` / `amazon_order_lines` (Railway → Postgres → Data → Query, or `psql $DATABASE_URL -f sql/schema.sql`). The workflow reads these existing tables: `amazon_orders`, `amazon_order_lines`, `amazon_customer_returns`, `mcf_order_mapping`.
+Run `sql/schema.sql` in the Railway Postgres that should hold the board (re-running it upgrades an older install to support History) (Railway → Postgres → Data → Query, or `psql $DATABASE_URL -f sql/schema.sql`). Order details (items sold, order total, purchase date) are read from your **finance database** (the other Postgres service) with a second credential, read-only access is enough: `amazon_orders`, `amazon_order_lines`, `amazon_customer_returns`, `shopify_orders`, `shopify_order_lines`, `mcf_order_mapping`. If both live in the same database, point both credentials at it.
 
 ### 1b. Clean out unrelated emails (only if the database already filled up with everything)
 Run `sql/cleanup-noise.sql` (step 1 shows counts, step 2 deletes everything that isn't a "New customer message" thread).
@@ -43,7 +43,8 @@ Shopify admin → Settings → Notifications → Sender email / customer email f
 1. Workflows → **Import from File** → `n8n/comms-platform.workflow.json`
 2. Create 3 credentials and select them on the nodes that show a warning:
    - **Gmail OAuth2** (nodes: `Gmail inbound`, `Send email`)
-   - **Postgres** pointing at the Railway DB (all `Postgres` nodes; name it "Railway Postgres")
+   - **Postgres** pointing at the comms DB (every `Postgres` node except `Lookup order`; name it "Railway Postgres")
+   - **Postgres** pointing at the finance DB (the two `Lookup order` nodes; name it "Finance Postgres")
    - **OpenAI API** (the two `OpenAI model` nodes under each `AI draft` agent). Needs an OpenAI API key with billing enabled.
 3. Open the **App API** webhook node and change its **Path** from `comms-api` to a long random string (e.g. `comms-8f3k2p9x7q1m4z6w`). That path is the only secret: keep it private and set the same value as `N8N_WEBHOOK_PATH` on the Railway app service.
 4. Optional: in the two `Build prompt` nodes edit `BRAND` and `POLICY` (your rules for when to replace / refund / return). Keep both copies in sync.

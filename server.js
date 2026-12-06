@@ -77,7 +77,19 @@ async function consolidate(db) {
 
 const app = express();
 app.disable('x-powered-by');
-app.get('/health', (_req, res) => res.json({ ok: true, db: !!process.env.DATABASE_URL }));
+app.get('/health', async (_req, res) => {
+  const out = { ok: true, db: !!process.env.DATABASE_URL };
+  const db = getPool();
+  if (db) {
+    try {
+      const r = await db.query(`SELECT count(*)::int AS tickets,
+        (SELECT count(*)::int FROM (SELECT 1 FROM comms_conversations WHERE status <> 'history' GROUP BY lower(trim(customer_email)) HAVING count(*) > 1) d) AS duplicate_customers
+        FROM comms_conversations`);
+      Object.assign(out, { comms_tables: true }, r.rows[0]);
+    } catch (e) { Object.assign(out, { comms_tables: false, db_error: String(e.message || e) }); }
+  }
+  res.json(out);
+});
 
 async function callN8n(body) {
   const r = await fetch(WEBHOOK, {
@@ -100,7 +112,7 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
       return res.json(await mergeInto(db, id, true));
     }
     // ---- everything else goes to n8n ----
-    if (body.action === 'board' && getPool()) { try { await consolidate(getPool()); } catch (e) { console.error('consolidate failed', e.message); } }
+    if (body.action === 'board' && getPool()) { try { res.set('x-merged', String(await consolidate(getPool()))); } catch (e) { console.error('consolidate failed', e.message); res.set('x-merge-error', String(e.message).slice(0, 120)); } }
     let r;
     try { r = await callN8n(body); }
     catch (e) { return res.status(502).json({ error: 'n8n unreachable', detail: String(e.message || e) }); }

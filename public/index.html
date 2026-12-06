@@ -49,6 +49,9 @@ main{flex:1;overflow:hidden;position:relative}
 .badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .badge{padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;background:var(--chip);color:var(--mute)}
 .badge.ok{color:var(--ok)} .badge.warn{color:var(--warn)} .badge.bad{color:var(--bad)}
+.search{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);margin-bottom:8px}
+.hint{color:var(--mute);font-size:13px;margin:2px 2px 10px}
+.more{width:100%;margin:4px 0 20px}
 .empty{text-align:center;color:var(--mute);padding:60px 20px}
 /* detail sheet */
 .sheet{position:fixed;inset:0;z-index:20;background:var(--bg);display:none;flex-direction:column;padding-top:var(--safe-t)}
@@ -102,7 +105,7 @@ textarea#reply{width:100%;min-height:180px;padding:12px;border-radius:14px;borde
 /* desktop: real kanban */
 @media (min-width:900px){
   .tabs{display:none}
-  main{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding:16px 20px}
+  main{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;padding:16px 20px}
   .col{position:static;display:block;background:var(--chip);border-radius:18px;padding:12px;overflow-y:auto}
   .col h2{display:block;margin:2px 4px 10px;font-size:13px;letter-spacing:.6px;text-transform:uppercase;color:var(--mute)}
   .sheet{left:auto;width:560px;box-shadow:-8px 0 30px rgba(0,0,0,.18)}
@@ -144,9 +147,10 @@ const COLS = [
   { id: 'inbound', label: 'Inbound' },
   { id: 'needs_order_id', label: 'Order ID' },
   { id: 'done', label: 'Done' },
+  { id: 'history', label: 'History' },
 ];
 const ACTIONS = { replacement: 'Replacement', refund: 'Refund', return: 'Return' };
-const S = { key: localStorage.getItem('comms_key') || '', items: [], tab: 'inbound', open: null, detail: null, choice: null, edits: {}, busy: false, armed: false };
+const S = { key: localStorage.getItem('comms_key') || '', items: [], hist: { items: [], total: 0, q: '' }, tab: 'inbound', open: null, detail: null, choice: null, edits: {}, busy: false, armed: false };
 
 const $ = (id) => document.getElementById(id);
 function h(tag, attrs, ...kids) {
@@ -173,8 +177,29 @@ async function api(action, payload = {}) {
 /* ---------- board ---------- */
 async function load(quiet) {
   if (!S.key) { $('login').classList.add('on'); return; }
-  try { S.items = (await api('board')).conversations || []; renderBoard(); }
+  try { const r = await api('board'); S.items = r.conversations || []; S.hist.total = Number(r.history_total) || 0; renderBoard(); if (S.tab === 'history' && !S.hist.items.length) loadHistory(true); }
   catch (e) { if (!quiet) toast(e.message); }
+}
+async function loadHistory(reset) {
+  if (reset) S.hist.items = [];
+  try {
+    const r = (await api('history', { q: S.hist.q, offset: S.hist.items.length })).result || { items: [], total: 0 };
+    S.hist.items = S.hist.items.concat(r.items || []); S.hist.total = Number(r.total) || 0; S.hist.loaded = true; renderBoard();
+  } catch (e) { toast(e.message); }
+}
+function historyCol(el) {
+  const inp = h('input', { class: 'search', type: 'search', placeholder: 'Search name, email, subject, order #…', value: S.hist.q, autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false',
+    oninput: (e) => { S.hist.q = e.target.value; clearTimeout(historyCol.t); historyCol.t = setTimeout(() => loadHistory(true), 350); } });
+  el.append(inp);
+  if (!S.hist.loaded && !S.hist.items.length) el.append(h('div', { class: 'empty' }, S.hist.total ? 'Loading…' : 'No history yet. Run the "history scan" in n8n once.'));
+  else if (!S.hist.items.length) el.append(h('div', { class: 'empty' }, 'No matches.'));
+  el.append(h('div', { class: 'hint' }, S.hist.total + ' old email' + (S.hist.total === 1 ? '' : 's') + (S.hist.q ? ' match' : ' in history') + ' · tap one to bring it to Inbound'));
+  for (const c of S.hist.items) {
+    el.append(h('button', { class: 'card', onclick: () => openConv(c.id) },
+      h('div', { class: 'top' }, h('span', { class: 'name' }, c.customer_name || c.customer_email), h('span', { class: 'time' }, new Date(c.last_message_at).toLocaleDateString([], { day: 'numeric', month: 'short', year: '2-digit' }))),
+      h('div', { class: 'subj' }, c.subject || ''), c.snippet ? h('div', { class: 'snip' }, c.snippet) : null));
+  }
+  if (S.hist.items.length < S.hist.total) el.append(h('button', { class: 'btn more', onclick: () => loadHistory(false) }, 'Load more'));
 }
 function badgesFor(c) {
   const b = [];
@@ -192,8 +217,10 @@ function renderBoard() {
   const tabs = $('tabs'), board = $('board'); tabs.replaceChildren(); board.replaceChildren();
   for (const col of COLS) {
     const items = S.items.filter((c) => c.status === col.id);
-    tabs.append(h('button', { class: 'tab' + (S.tab === col.id ? ' on' : ''), onclick: () => { S.tab = col.id; renderBoard(); } }, col.label, h('b', {}, items.length)));
-    const el = h('section', { class: 'col' + (S.tab === col.id ? ' on' : '') }, h('h2', {}, col.label + ' · ' + items.length));
+    const count = col.id === 'history' ? S.hist.total : items.length;
+    tabs.append(h('button', { class: 'tab' + (S.tab === col.id ? ' on' : ''), onclick: () => { S.tab = col.id; renderBoard(); if (col.id === 'history' && !S.hist.loaded) loadHistory(true); } }, col.label, h('b', {}, count)));
+    const el = h('section', { class: 'col' + (S.tab === col.id ? ' on' : '') }, h('h2', {}, col.label + ' · ' + count));
+    if (col.id === 'history') { historyCol(el); board.append(el); continue; }
     if (!items.length) el.append(h('div', { class: 'empty' }, col.id === 'done' ? 'Nothing finished yet.' : 'All clear ✨'));
     for (const c of items) {
       el.append(h('button', { class: 'card', onclick: () => openConv(c.id) },
@@ -243,14 +270,18 @@ function renderSheet() {
   const body = $('sh-body'), foot = $('sh-foot');
   body.replaceChildren(); foot.replaceChildren();
   if (!S.detail) { body.append(h('div', { class: 'empty' }, h('span', { class: 'spin' }), 'Loading…')); return; }
-  const c = S.detail.conversation, done = c.status === 'done';
+  const c = S.detail.conversation, done = c.status === 'done', hist = c.status === 'history';
   $('sh-name').textContent = c.customer_name || c.customer_email; $('sh-email').textContent = c.customer_email;
 
   body.append(h('p', { class: 'subject' }, c.subject || ''));
   for (const m of S.detail.messages) body.append(h('div', { class: 'msg ' + m.direction }, h('small', {}, (m.direction === 'in' ? 'Customer' : 'You') + ' · ' + new Date(m.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })), m.body));
 
   if (c.order_json) body.append(orderBox(c));
-  if (!done) {
+  if (hist) {
+    const oi = h('input', { id: 'order-input', placeholder: 'Order ID (optional, else I search the email)', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
+    body.append(h('div', { class: 'box' }, h('h3', {}, 'Old email · not active'), h('p', { class: 'reasoning' }, 'Bring it to Inbound to match the order and get an AI-drafted reply.'), h('div', { class: 'inline' }, oi)));
+    foot.append(h('button', { class: 'btn primary', id: 'activate', onclick: () => activate(oi.value) }, 'Bring to Inbound'));
+  } else if (!done) {
     const oi = h('input', { id: 'order-input', placeholder: 'Amazon 123-1234567-1234567 or Shopify #1234', value: c.order_id || '', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
     const matcher = h('div', { class: 'box' }, h('h3', {}, c.order_json ? 'Wrong order?' : 'No order matched, enter it here'),
       h('div', { class: 'inline' }, oi, h('button', { class: 'btn', disabled: S.busy, onclick: () => redraft(oi.value) }, 'Match')));
@@ -275,6 +306,12 @@ function renderSheet() {
   } else if (c.final_reply) {
     body.append(h('div', { class: 'box' }, h('h3', {}, 'Outcome · ' + (ACTIONS[c.final_action] || c.final_action || 'Done')), h('div', { class: 'msg out' }, c.final_reply)));
   }
+}
+async function activate(orderId) {
+  const b = $('activate'); b.disabled = true; b.replaceChildren(h('span', { class: 'spin' }), 'Drafting… ~10s');
+  const payload = { id: S.open }; if ((orderId || '').trim()) payload.order_id = orderId.trim();
+  try { await api('redraft', payload); toast('Moved to Inbound ✓'); S.tab = 'inbound'; S.hist.items = S.hist.items.filter((c) => c.id !== S.open); S.hist.total = Math.max(0, S.hist.total - 1); closeSheet(); }
+  catch (e) { b.disabled = false; b.textContent = 'Bring to Inbound'; toast('Failed: ' + e.message, 5000); }
 }
 function chosenKey() { return S.choice || 'reply'; }
 function paintSend() {

@@ -1,0 +1,40 @@
+-- Comms platform schema. Safe to re-run (idempotent).
+-- Run it in the SAME Railway Postgres that holds amazon_orders / amazon_order_lines,
+-- because the n8n workflow looks orders up there.
+
+CREATE TABLE IF NOT EXISTS comms_conversations (
+  id                 SERIAL PRIMARY KEY,
+  gmail_thread_id    TEXT NOT NULL UNIQUE,
+  customer_email     TEXT NOT NULL,
+  customer_name      TEXT,
+  subject            TEXT,
+  -- the 3 kanban columns
+  status             TEXT NOT NULL DEFAULT 'inbound'
+                     CHECK (status IN ('inbound', 'needs_order_id', 'done')),
+  -- what the current AI draft is: a proposal (3 options) or an order-ID clarification
+  draft_kind         TEXT CHECK (draft_kind IN ('proposal', 'clarification')),
+  order_id           TEXT,
+  order_source       TEXT CHECK (order_source IN ('amazon', 'shopify', 'manual')),
+  order_json         JSONB,
+  recommended_action TEXT,           -- replacement | refund | return | clarification
+  ai_reasoning       TEXT,
+  drafts             JSONB,          -- {"replacement": "...", "refund": "...", "return": "..."} or {"clarification": "..."}
+  final_action       TEXT,
+  final_reply        TEXT,
+  last_message_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  closed_at          TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS comms_messages (
+  id               SERIAL PRIMARY KEY,
+  conversation_id  INT NOT NULL REFERENCES comms_conversations(id) ON DELETE CASCADE,
+  gmail_message_id TEXT UNIQUE,
+  direction        TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+  body             TEXT,
+  sent_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_comms_conv_status ON comms_conversations (status, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS idx_comms_msg_conv    ON comms_messages (conversation_id, sent_at);

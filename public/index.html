@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Comms">
+<meta name="theme-color" content="#faf7f2">
+<title>Comms</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{
+  --bg:#faf7f2; --card:#fff; --ink:#2b2118; --mute:#8b7d6e; --line:#e8dfd2; --accent:#8a5a2b; --accent-ink:#fff;
+  --ok:#2f7d4f; --warn:#b4690e; --bad:#b3261e; --chip:#f1e9dc; --me:#efe3cf;
+  --safe-t:env(safe-area-inset-top,0px); --safe-b:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#17120d; --card:#231c15; --ink:#f3e9db; --mute:#a3937f; --line:#372d22; --accent:#d29a5c; --accent-ink:#1b130b; --chip:#2e251b; --me:#3a2e20; --ok:#6fc193; --warn:#e3a14a; --bad:#f08a80}
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+textarea,input{font:inherit;font-size:16px;color:var(--ink)}
+#app{height:100%;display:flex;flex-direction:column;padding-top:var(--safe-t)}
+header{display:flex;align-items:center;gap:8px;padding:10px 16px 6px}
+header h1{margin:0;font-size:26px;letter-spacing:-.5px;flex:1}
+.icon-btn{width:40px;height:40px;border-radius:20px;display:grid;place-items:center;font-size:20px;color:var(--mute)}
+.icon-btn:active{background:var(--chip)}
+.tabs{display:flex;gap:6px;padding:4px 16px 10px;border-bottom:1px solid var(--line)}
+.tab{flex:1;padding:9px 4px;border-radius:12px;background:var(--chip);text-align:center;font-weight:600;font-size:14px;color:var(--mute)}
+.tab b{display:inline-block;min-width:20px;margin-left:4px;padding:0 6px;border-radius:10px;background:var(--card);color:var(--ink);font-size:12px;line-height:20px}
+.tab.on{background:var(--accent);color:var(--accent-ink)}
+.tab.on b{background:rgba(255,255,255,.25);color:inherit}
+main{flex:1;overflow:hidden;position:relative}
+.col{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px 16px calc(24px + var(--safe-b));display:none}
+.col.on{display:block}
+.col h2{display:none}
+.card{display:block;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:10px}
+.card:active{transform:scale(.99)}
+.card .top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.card .name{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card .time{color:var(--mute);font-size:13px;flex-shrink:0}
+.card .subj{margin-top:2px;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card .snip{margin-top:4px;color:var(--mute);font-size:14px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.badge{padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;background:var(--chip);color:var(--mute)}
+.badge.ok{color:var(--ok)} .badge.warn{color:var(--warn)} .badge.bad{color:var(--bad)}
+.empty{text-align:center;color:var(--mute);padding:60px 20px}
+/* detail sheet */
+.sheet{position:fixed;inset:0;z-index:20;background:var(--bg);display:none;flex-direction:column;padding-top:var(--safe-t)}
+.sheet.on{display:flex;animation:up .18s ease-out}
+@keyframes up{from{transform:translateY(24px);opacity:0}to{transform:none;opacity:1}}
+.sh-head{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line)}
+.sh-head .who{flex:1;min-width:0}
+.sh-head .who b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sh-head .who span{display:block;color:var(--mute);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sh-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:14px 16px}
+.subject{font-weight:700;font-size:18px;margin:0 0 12px}
+.msg{max-width:88%;padding:10px 12px;border-radius:16px;margin-bottom:8px;white-space:pre-wrap;word-wrap:break-word;font-size:15px;background:var(--card);border:1px solid var(--line)}
+.msg.out{margin-left:auto;background:var(--me);border-color:transparent}
+.msg small{display:block;color:var(--mute);font-size:11px;margin-bottom:2px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin:12px 0}
+.box h3{margin:0 0 6px;font-size:12px;letter-spacing:.6px;text-transform:uppercase;color:var(--mute)}
+.order summary{list-style:none;cursor:pointer;font-size:14px;font-weight:600;display:flex;justify-content:space-between;gap:8px}
+.order summary::-webkit-details-marker{display:none}
+.order summary::after{content:'▾';color:var(--mute)}
+.order[open] summary{margin-bottom:8px}
+.order .sum{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.order .row{display:flex;justify-content:space-between;gap:10px;font-size:14px;padding:2px 0}
+.order .row span:last-child{text-align:right}
+.inline{display:flex;gap:8px;margin-top:8px}
+.inline input{flex:1;min-width:0;padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg)}
+.btn{padding:11px 16px;border-radius:12px;background:var(--chip);font-weight:600;white-space:nowrap}
+.btn:disabled{opacity:.5}
+.btn.primary{background:var(--accent);color:var(--accent-ink)}
+.btn.primary.arm{background:var(--ok);color:#fff}
+.reasoning{font-size:14px;color:var(--mute);margin:0 0 10px}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{padding:9px 14px;border-radius:999px;background:var(--chip);font-weight:600;font-size:14px;border:2px solid transparent}
+.chip.on{border-color:var(--accent);background:var(--card)}
+.chip i{font-style:normal;color:var(--warn);margin-left:4px}
+textarea#reply{width:100%;min-height:180px;padding:12px;border-radius:14px;border:1px solid var(--line);background:var(--card);resize:none;line-height:1.45}
+.link{color:var(--mute);font-size:14px;text-decoration:underline;padding:10px 0;display:inline-block}
+.sh-foot{display:flex;gap:10px;padding:10px 16px calc(10px + var(--safe-b));border-top:1px solid var(--line);background:var(--bg)}
+.sh-foot .btn{flex:1;padding:14px}
+.sh-foot .btn.primary{flex:2}
+.toast{position:fixed;left:50%;bottom:calc(90px + var(--safe-b));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;z-index:50;display:none;max-width:90%}
+.toast.on{display:block}
+.login{position:fixed;inset:0;z-index:60;background:var(--bg);display:none;place-items:center;padding:24px}
+.login.on{display:grid}
+.login form{width:100%;max-width:360px}
+.login h2{margin:0 0 6px}
+.login p{color:var(--mute);margin:0 0 14px}
+.login input{width:100%;padding:13px;border-radius:12px;border:1px solid var(--line);background:var(--card);margin-bottom:10px}
+.login .btn{width:100%}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:r .7s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes r{to{transform:rotate(360deg)}}
+/* desktop: real kanban */
+@media (min-width:900px){
+  .tabs{display:none}
+  main{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding:16px 20px}
+  .col{position:static;display:block;background:var(--chip);border-radius:18px;padding:12px;overflow-y:auto}
+  .col h2{display:block;margin:2px 4px 10px;font-size:13px;letter-spacing:.6px;text-transform:uppercase;color:var(--mute)}
+  .sheet{left:auto;width:560px;box-shadow:-8px 0 30px rgba(0,0,0,.18)}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>Comms</h1>
+    <button class="icon-btn" id="btn-refresh" aria-label="Refresh">↻</button>
+    <button class="icon-btn" id="btn-key" aria-label="Access key">⚙︎</button>
+  </header>
+  <nav class="tabs" id="tabs"></nav>
+  <main id="board"></main>
+</div>
+
+<section class="sheet" id="sheet" aria-modal="true">
+  <div class="sh-head">
+    <button class="icon-btn" id="sh-back" aria-label="Back">‹</button>
+    <div class="who"><b id="sh-name"></b><span id="sh-email"></span></div>
+  </div>
+  <div class="sh-body" id="sh-body"></div>
+  <div class="sh-foot" id="sh-foot"></div>
+</section>
+
+<div class="toast" id="toast"></div>
+<div class="login" id="login">
+  <form id="login-form">
+    <h2>Comms</h2>
+    <p>Enter your access key (the one you set in the n8n "Check API key" node).</p>
+    <input id="key-input" type="password" autocomplete="current-password" placeholder="Access key" required>
+    <button class="btn primary" type="submit">Continue</button>
+  </form>
+</div>
+
+<script>
+const COLS = [
+  { id: 'inbound', label: 'Inbound' },
+  { id: 'needs_order_id', label: 'Order ID' },
+  { id: 'done', label: 'Done' },
+];
+const ACTIONS = { replacement: 'Replacement', refund: 'Refund', return: 'Return' };
+const S = { key: localStorage.getItem('comms_key') || '', items: [], tab: 'inbound', open: null, detail: null, choice: null, edits: {}, busy: false, armed: false };
+
+const $ = (id) => document.getElementById(id);
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') el.className = v; else if (k.startsWith('on')) el.addEventListener(k.slice(2), v); else if (v !== false && v != null) el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(kid));
+  return el;
+}
+const ago = (iso) => {
+  const s = Math.max(1, (Date.now() - new Date(iso)) / 1000);
+  if (s < 3600) return Math.round(s / 60) + 'm'; if (s < 86400) return Math.round(s / 3600) + 'h'; return Math.round(s / 86400) + 'd';
+};
+function toast(msg, ms = 2600) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), ms); }
+
+async function api(action, payload = {}) {
+  const r = await fetch('/api', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': S.key }, body: JSON.stringify({ action, ...payload }) });
+  if (r.status === 401) { $('login').classList.add('on'); throw new Error('Wrong access key'); }
+  if (!r.ok) throw new Error('Server error ' + r.status);
+  return r.json();
+}
+
+/* ---------- board ---------- */
+async function load(quiet) {
+  if (!S.key) { $('login').classList.add('on'); return; }
+  try { S.items = (await api('board')).conversations || []; renderBoard(); }
+  catch (e) { if (!quiet) toast(e.message); }
+}
+function badgesFor(c) {
+  const b = [];
+  if (c.status === 'inbound') {
+    if (c.draft_kind === 'proposal') b.push(['Draft ready' + (c.recommended_action ? ' · ' + (ACTIONS[c.recommended_action] || '') : ''), 'ok']);
+    else if (c.draft_kind === 'clarification') b.push(['Needs order ID', 'warn']);
+    else b.push(['New', '']);
+  } else if (c.status === 'needs_order_id') {
+    b.push([c.draft_kind === 'clarification' ? 'Customer replied, no order ID' : 'Waiting for customer', c.draft_kind ? 'bad' : '']);
+  } else b.push([c.final_action ? (ACTIONS[c.final_action] || (c.final_action === 'closed' ? 'Closed' : 'Replied')) : 'Done', 'ok']);
+  if (c.order_id) b.push(['#' + c.order_id, '']);
+  return b;
+}
+function renderBoard() {
+  const tabs = $('tabs'), board = $('board'); tabs.replaceChildren(); board.replaceChildren();
+  for (const col of COLS) {
+    const items = S.items.filter((c) => c.status === col.id);
+    tabs.append(h('button', { class: 'tab' + (S.tab === col.id ? ' on' : ''), onclick: () => { S.tab = col.id; renderBoard(); } }, col.label, h('b', {}, items.length)));
+    const el = h('section', { class: 'col' + (S.tab === col.id ? ' on' : '') }, h('h2', {}, col.label + ' · ' + items.length));
+    if (!items.length) el.append(h('div', { class: 'empty' }, col.id === 'done' ? 'Nothing finished yet.' : 'All clear ✨'));
+    for (const c of items) {
+      el.append(h('button', { class: 'card', onclick: () => openConv(c.id) },
+        h('div', { class: 'top' }, h('span', { class: 'name' }, c.customer_name || c.customer_email), h('span', { class: 'time' }, ago(c.last_message_at))),
+        h('div', { class: 'subj' }, c.subject || ''),
+        c.snippet ? h('div', { class: 'snip' }, c.snippet) : null,
+        h('div', { class: 'badges' }, badgesFor(c).map(([t, k]) => h('span', { class: 'badge ' + k }, t)))));
+    }
+    board.append(el);
+  }
+}
+
+/* ---------- detail ---------- */
+async function openConv(id) {
+  S.open = id; S.detail = null; S.edits = {}; S.armed = false;
+  $('sheet').classList.add('on'); renderSheet();
+  try {
+    S.detail = (await api('get', { id })).result;
+    const c = S.detail.conversation;
+    S.choice = c.drafts ? (c.recommended_action && c.drafts[c.recommended_action] !== undefined ? c.recommended_action : Object.keys(c.drafts)[0]) : null;
+    renderSheet();
+  } catch (e) { toast(e.message); closeSheet(); }
+}
+function closeSheet() { S.open = null; S.detail = null; $('sheet').classList.remove('on'); load(true); }
+
+function orderBox(c) {
+  const o = c.order_json || {};
+  const rows = [];
+  const row = (k, v) => v != null && v !== '' && v !== false && rows.push(h('div', { class: 'row' }, h('span', {}, k), h('span', {}, String(v))));
+  if (o.amazon) {
+    const a = o.amazon.order || {}, cur = a.currency || '';
+    row('Order', a.amazon_order_id); row('Placed', a.order_date && new Date(a.order_date).toLocaleDateString());
+    row('Status', a.status); row('Total', a.gross_revenue != null && (a.gross_revenue + ' ' + cur));
+    row('Refunded', a.total_refunded > 0 && (a.total_refunded + ' ' + cur));
+    for (const l of o.amazon.lines || []) row(l.title || l.sku || 'Item', '× ' + (l.quantity || 1));
+    if ((o.amazon.returns || []).length) row('Returns on file', o.amazon.returns.length);
+  } else if (o.shopify) {
+    row('Shopify order', '#' + c.order_id); row('Fulfilment', o.shopify.fulfilment && o.shopify.fulfilment.fulfillment_order_status);
+  } else if (o.note) row('Order', '#' + c.order_id + ' (not in database yet)');
+  const a = (o.amazon && o.amazon.order) || {};
+  const first = o.amazon && (o.amazon.lines || [])[0];
+  const sum = ['#' + c.order_id, a.status || (o.shopify && o.shopify.fulfilment && o.shopify.fulfilment.fulfillment_order_status), first && first.title].filter(Boolean).join(' · ');
+  return h('details', { class: 'box order' }, h('summary', {}, h('span', { class: 'sum' }, sum)), rows);
+}
+
+function renderSheet() {
+  const body = $('sh-body'), foot = $('sh-foot');
+  body.replaceChildren(); foot.replaceChildren();
+  if (!S.detail) { body.append(h('div', { class: 'empty' }, h('span', { class: 'spin' }), 'Loading…')); return; }
+  const c = S.detail.conversation, done = c.status === 'done';
+  $('sh-name').textContent = c.customer_name || c.customer_email; $('sh-email').textContent = c.customer_email;
+
+  body.append(h('p', { class: 'subject' }, c.subject || ''));
+  for (const m of S.detail.messages) body.append(h('div', { class: 'msg ' + m.direction }, h('small', {}, (m.direction === 'in' ? 'Customer' : 'You') + ' · ' + new Date(m.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })), m.body));
+
+  if (c.order_json) body.append(orderBox(c));
+  if (!done) {
+    const oi = h('input', { id: 'order-input', placeholder: 'Amazon 123-1234567-1234567 or Shopify #1234', value: c.order_id || '', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
+    const matcher = h('div', { class: 'box' }, h('h3', {}, c.order_json ? 'Wrong order?' : 'No order matched, enter it here'),
+      h('div', { class: 'inline' }, oi, h('button', { class: 'btn', disabled: S.busy, onclick: () => redraft(oi.value) }, 'Match')));
+    if (!c.order_json) body.append(matcher);
+
+    if (c.drafts) {
+      const keys = Object.keys(c.drafts);
+      const ai = h('div', { class: 'box' }, h('h3', {}, c.draft_kind === 'proposal' ? 'AI suggests' : 'AI draft'));
+      if (c.ai_reasoning) ai.append(h('p', { class: 'reasoning' }, c.ai_reasoning));
+      if (c.draft_kind === 'proposal') ai.append(h('div', { class: 'chips' }, keys.map((k) => h('button', { class: 'chip' + (S.choice === k ? ' on' : ''), onclick: () => pick(k) }, ACTIONS[k] || k, c.recommended_action === k ? h('i', {}, '★') : null))));
+      body.append(ai);
+    }
+    const ta = h('textarea', { id: 'reply', placeholder: 'Write a reply…', oninput: (e) => { S.edits[S.choice || 'reply'] = e.target.value; S.armed = false; paintSend(); } });
+    ta.value = S.edits[S.choice || 'reply'] ?? (c.drafts && S.choice ? c.drafts[S.choice] : '') ?? '';
+    body.append(ta);
+    if (c.order_json) body.append(matcher);
+    body.append(h('div', {}, h('button', { class: 'link', onclick: closeNoReply }, 'Close without replying')));
+
+    foot.append(h('button', { class: 'btn', disabled: S.busy, onclick: () => redraft(null) }, 'Redraft'), h('button', { class: 'btn primary', id: 'send', onclick: send }, ''));
+    paintSend();
+    requestAnimationFrame(() => { ta.style.height = 'auto'; ta.style.height = Math.max(180, ta.scrollHeight + 4) + 'px'; });
+  } else if (c.final_reply) {
+    body.append(h('div', { class: 'box' }, h('h3', {}, 'Outcome · ' + (ACTIONS[c.final_action] || c.final_action || 'Done')), h('div', { class: 'msg out' }, c.final_reply)));
+  }
+}
+function chosenKey() { return S.choice || 'reply'; }
+function paintSend() {
+  const b = $('send'); if (!b) return;
+  const k = chosenKey();
+  b.disabled = S.busy;
+  b.classList.toggle('arm', S.armed);
+  b.replaceChildren(S.busy ? h('span', { class: 'spin' }) : '', S.busy ? 'Working…' : S.armed ? 'Tap again to send' : (k === 'clarification' ? 'Send & ask order ID' : k === 'reply' ? 'Send reply' : 'Send ' + (ACTIONS[k] || k).toLowerCase()));
+}
+function pick(k) { S.choice = k; S.armed = false; renderSheet(); }
+
+async function send() {
+  const text = ($('reply').value || '').trim();
+  if (!text) { toast('Write a reply first'); return; }
+  if (!S.armed) { S.armed = true; paintSend(); clearTimeout(send.t); send.t = setTimeout(() => { S.armed = false; paintSend(); }, 3500); return; }
+  S.busy = true; paintSend();
+  try {
+    await api('send', { id: S.open, reply: text, chosen: chosenKey() });
+    toast(chosenKey() === 'clarification' ? 'Sent · moved to Order ID' : 'Sent ✓ · moved to Done');
+    S.busy = false; S.armed = false; closeSheet();
+  } catch (e) { S.busy = false; S.armed = false; paintSend(); toast('Not sent: ' + e.message, 5000); }
+}
+async function redraft(orderId) {
+  const payload = { id: S.open }; if (orderId !== null) payload.order_id = orderId;
+  S.busy = true; const f = $('sh-foot'); f.querySelectorAll('button').forEach((b) => (b.disabled = true)); toast('Drafting… ~10s', 12000);
+  try {
+    await api('redraft', payload);
+    S.busy = false; S.edits = {}; toast('New draft ready');
+    S.detail = (await api('get', { id: S.open })).result;
+    const c = S.detail.conversation; S.choice = c.drafts ? (c.recommended_action && c.drafts[c.recommended_action] !== undefined ? c.recommended_action : Object.keys(c.drafts)[0]) : null;
+    renderSheet();
+  } catch (e) { S.busy = false; renderSheet(); toast('Redraft failed: ' + e.message, 5000); }
+}
+async function closeNoReply() {
+  if (!confirm('Move to Done without replying?')) return;
+  try { await api('done', { id: S.open, chosen: 'closed' }); toast('Closed'); closeSheet(); } catch (e) { toast(e.message); }
+}
+
+/* ---------- boot ---------- */
+$('sh-back').onclick = closeSheet;
+$('btn-refresh').onclick = () => { load(); toast('Refreshing…', 900); };
+$('btn-key').onclick = () => { $('key-input').value = ''; $('login').classList.add('on'); };
+$('login-form').onsubmit = (e) => { e.preventDefault(); S.key = $('key-input').value.trim(); localStorage.setItem('comms_key', S.key); $('login').classList.remove('on'); load(); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !S.open) load(true); });
+setInterval(() => { if (!document.hidden && !S.open && !S.busy) load(true); }, 45000);
+load();
+</script>
+</body>
+</html>

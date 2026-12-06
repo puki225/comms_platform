@@ -263,18 +263,15 @@ function orderBox(c) {
     if ((o.amazon.returns || []).length) row('Returns on file', o.amazon.returns.length);
     sum = [sum, day(a.order_date), money(a.gross_revenue, cur), items[0] && items[0].t].filter(Boolean).join(' · ');
   } else if (o.shopify) {
-    const so = o.shopify.order || {}, ls = o.shopify.lines || [];
+    const so = o.shopify.order || {}, ls = o.shopify.lines || [], cur = (so.currency || '').trim();
     items = ls.map((l) => ({ t: l.product_title || l.sku || 'Item', q: l.quantity || 1, p: l.unit_price }));
-    const total = ls.reduce((t, l) => t + Number(l.line_gross != null ? l.line_gross : (l.unit_price || 0) * (l.quantity || 1)), 0);
-    const date = ls[0] && ls[0].order_date;
-    row('Source', 'Shopify #' + c.order_id); row('Purchased', day(date));
-    row('Order total', ls.length ? money(total) : null); row('Payment', so.financial_status);
+    row('Source', 'Shopify #' + c.order_id); row('Purchased', day(so.order_date));
+    row('Order total', money(so.gross_revenue, cur)); row('Payment', so.financial_status);
     row('Fulfilment', so.fulfillment_status || (o.shopify.fulfilment && o.shopify.fulfilment.fulfillment_order_status));
     row('Ships to', so.shipping_country);
-    items.forEach((i) => row(i.t, '× ' + i.q + (i.p != null ? ' @ ' + money(i.p) : '')));
-    const refunded = ls.reduce((t, l) => t + Number(l.amount_refunded || 0), 0);
-    row('Refunded', refunded > 0 && money(refunded));
-    sum = [sum, day(date), ls.length ? money(total) : null, items[0] && items[0].t].filter(Boolean).join(' · ');
+    items.forEach((i) => row(i.t, '× ' + i.q + (i.p != null ? ' @ ' + money(i.p, cur) : '')));
+    row('Refunded', Number(so.total_refunded) > 0 && money(so.total_refunded, cur));
+    sum = [sum, day(so.order_date), money(so.gross_revenue, cur), items[0] && items[0].t].filter(Boolean).join(' · ');
   } else if (o.note) row('Order', '#' + c.order_id + ' (not in database yet)');
   const d = h('details', { class: 'box order' }, h('summary', {}, h('span', { class: 'sum' }, sum)), rows);
   d.open = true;

@@ -1,9 +1,10 @@
 // Static file server for the phone app + a thin proxy to the n8n webhook.
 // The browser only ever talks to /api; the n8n URL stays server-side.
+// A few actions that are plain database housekeeping (joining tickets of the same customer) are
+// answered here straight from Postgres (env DATABASE_URL), so they never need a change in n8n.
 const express = require('express');
 const path = require('path');
 
-const app = express();
 const PORT = process.env.PORT || 3000;
 const N8N_URL = (process.env.N8N_URL || 'http://localhost:5678').replace(/\/$/, '');
 // The n8n webhook path doubles as the secret: set it to a long random string in the n8n Webhook node
@@ -11,22 +12,103 @@ const N8N_URL = (process.env.N8N_URL || 'http://localhost:5678').replace(/\/$/, 
 const WEBHOOK_PATH = (process.env.N8N_WEBHOOK_PATH || 'comms-api').replace(/^\/+/, '');
 const WEBHOOK = `${N8N_URL}/webhook/${WEBHOOK_PATH}`;
 
+// ---- Postgres (the COMMS database only: the one holding comms_conversations) -------------------
+let pool = null;
+function getPool() {
+  if (pool || !process.env.DATABASE_URL) return pool;
+  const { Pool } = require('pg');
+  const local = /localhost|127\.0\.0\.1|\.railway\.internal/.test(process.env.DATABASE_URL);
+  pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3, ssl: local || process.env.PGSSL === 'off' ? false : { rejectUnauthorized: false } });
+  pool.on('error', (e) => console.error('pg pool error', e.message));
+  return pool;
+}
+const SHOPIFY_SENDER = '%@shopify.com';
+
+// Fold the other tickets of the same customer email into `targetId`. History is never touched.
+// includeDone=false (automatic mode) only folds open tickets (Inbound / Order ID).
+async function mergeInto(db, targetId, includeDone) {
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN');
+    const t = (await c.query('SELECT id, lower(customer_email) AS em, status FROM comms_conversations WHERE id = $1 FOR UPDATE', [targetId])).rows[0];
+    if (!t) { await c.query('ROLLBACK'); return { id: targetId, merged: 0, messages: 0 }; }
+    const others = (await c.query(
+      `SELECT id, status FROM comms_conversations
+       WHERE id <> $1 AND lower(customer_email) = $2 AND status <> 'history' AND ($3 OR status <> 'done') FOR UPDATE`,
+      [t.id, t.em, includeDone])).rows;
+    if (!others.length) { await c.query('ROLLBACK'); return { id: t.id, merged: 0, messages: 0 }; }
+    const ids = others.map((o) => o.id);
+    const moved = await c.query('UPDATE comms_messages SET conversation_id = $1 WHERE conversation_id = ANY($2::int[])', [t.id, ids]);
+    const reopen = t.status === 'done' && others.some((o) => o.status !== 'done');
+    await c.query(
+      `UPDATE comms_conversations SET
+         last_message_at = GREATEST(last_message_at, COALESCE((SELECT max(sent_at) FROM comms_messages WHERE conversation_id = $1), last_message_at)),
+         status = CASE WHEN $2 THEN 'inbound' ELSE status END,
+         closed_at = CASE WHEN $2 THEN NULL ELSE closed_at END,
+         updated_at = now()
+       WHERE id = $1`, [t.id, reopen]);
+    await c.query('DELETE FROM comms_conversations WHERE id = ANY($1::int[])', [ids]);
+    await c.query('COMMIT');
+    return { id: t.id, merged: ids.length, messages: moved.rowCount };
+  } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; }
+  finally { c.release(); }
+}
+
+// Number of other (non-history) tickets from the same customer email.
+async function relatedCount(db, id) {
+  const r = await db.query(
+    `SELECT count(*)::int AS n FROM comms_conversations o, comms_conversations c
+     WHERE c.id = $1 AND o.id <> c.id AND o.status <> 'history' AND lower(o.customer_email) = lower(c.customer_email)`, [id]);
+  return r.rows[0].n;
+}
+
+// Automatic: one open ticket per customer (the most recently active one survives).
+async function consolidate(db) {
+  const groups = (await db.query(
+    `SELECT (array_agg(id ORDER BY last_message_at DESC, id DESC))[1] AS keep
+     FROM comms_conversations
+     WHERE status IN ('inbound', 'needs_order_id') AND customer_email NOT ILIKE $1
+     GROUP BY lower(customer_email) HAVING count(*) > 1`, [SHOPIFY_SENDER])).rows;
+  let merged = 0;
+  for (const g of groups) merged += (await mergeInto(db, g.keep, false)).merged;
+  return merged;
+}
+
+const app = express();
 app.disable('x-powered-by');
-app.get('/health', (_req, res) => res.json({ ok: true }));
+app.get('/health', (_req, res) => res.json({ ok: true, db: !!process.env.DATABASE_URL }));
+
+async function callN8n(body) {
+  const r = await fetch(WEBHOOK, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body || {}), signal: AbortSignal.timeout(100000),
+  });
+  return { status: r.status, text: await r.text() };
+}
 
 app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
+  const body = req.body || {};
   try {
-    const r = await fetch(WEBHOOK, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(req.body || {}),
-      signal: AbortSignal.timeout(100000),
-    });
-    res.status(r.status).type('application/json').send(await r.text());
+    // ---- answered here (database only) ----
+    if (body.action === 'related' || body.action === 'merge') {
+      const db = getPool();
+      if (!db) return res.status(501).json({ error: 'DATABASE_URL is not set on this service' });
+      const id = parseInt(body.id, 10);
+      if (!Number.isInteger(id)) return res.status(400).json({ error: 'id required' });
+      if (body.action === 'related') return res.json({ related: await relatedCount(db, id) });
+      return res.json(await mergeInto(db, id, true));
+    }
+    // ---- everything else goes to n8n ----
+    if (body.action === 'board' && getPool()) { try { await consolidate(getPool()); } catch (e) { console.error('consolidate failed', e.message); } }
+    let r;
+    try { r = await callN8n(body); }
+    catch (e) { return res.status(502).json({ error: 'n8n unreachable', detail: String(e.message || e) }); }
+    res.status(r.status).type('application/json').send(r.text);
   } catch (e) {
-    res.status(502).json({ error: 'n8n unreachable', detail: String(e.message || e) });
+    res.status(500).json({ error: 'backend error', detail: String(e.message || e) });
   }
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
-app.listen(PORT, '0.0.0.0', () => console.log(`Comms app on :${PORT} -> ${N8N_URL}/webhook/<path>`));
+if (require.main === module) app.listen(PORT, '0.0.0.0', () => console.log(`Comms app on :${PORT} -> ${N8N_URL}/webhook/<path> | db ${process.env.DATABASE_URL ? 'on' : 'off'}`));
+module.exports = { app, mergeInto, relatedCount, consolidate };

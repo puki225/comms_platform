@@ -153,9 +153,13 @@ function toast(msg, ms = 2600) { const t = $('toast'); t.textContent = msg; t.cl
 
 async function api(action, payload = {}) {
   const r = await fetch('/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, ...payload }) });
-  if (r.status === 404) throw new Error('n8n webhook not found: is the workflow Active and N8N_WEBHOOK_PATH correct?');
-  if (!r.ok) throw new Error('Server error ' + r.status);
-  return r.json();
+  const txt = await r.text();
+  let j = null; try { j = txt.trim() ? JSON.parse(txt) : null; } catch (e) { j = null; }
+  if (r.status === 404) throw new Error('n8n webhook not found: is the workflow published and N8N_WEBHOOK_PATH correct?');
+  if (r.status === 502) throw new Error('App cannot reach n8n: check N8N_URL on Railway.');
+  if (!r.ok) throw new Error((j && (j.message || j.error)) || 'n8n error ' + r.status + '. Open n8n → Executions to see which node failed.');
+  if (!j) throw new Error(txt.trim() ? 'n8n sent an unexpected reply: ' + txt.slice(0, 80) : 'n8n answered with nothing. Open n8n → Executions to see which node stopped.');
+  return j;
 }
 
 /* ---------- board ---------- */

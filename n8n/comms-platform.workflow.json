@@ -1,0 +1,1376 @@
+{
+  "name": "Comms Platform",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 1. Inbound emails → AI draft\nPolls Gmail every minute, stores the email, finds an order ID, asks the AI for a draft.",
+        "width": 1560,
+        "height": 80,
+        "color": 7
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "q": "in:inbox -from:me"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "Gmail inbound",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        100
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Normalise a Gmail message into {thread_id, message_id, from_email, from_name, subject, body, amazon_ids, shopify_nums}\nconst addrOf = (v) => {\n  if (!v) return { email: '', name: '' };\n  if (typeof v === 'string') {\n    const m = v.match(/^\\s*\"?([^\"<]*?)\"?\\s*<([^>]+)>\\s*$/);\n    return m ? { name: m[1].trim(), email: m[2].trim().toLowerCase() } : { name: '', email: v.trim().toLowerCase() };\n  }\n  const first = (v.value && v.value[0]) || (Array.isArray(v) ? v[0] : v);\n  return { email: String((first && first.address) || '').toLowerCase(), name: (first && first.name) || '' };\n};\nconst htmlToText = (h) => String(h || '')\n  .replace(/<(style|script)[\\s\\S]*?<\\/\\1>/gi, ' ')\n  .replace(/<br\\s*\\/?>|<\\/p>|<\\/div>|<\\/tr>/gi, '\\n')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, \"'\").replace(/&quot;/g, '\"')\n  .replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim();\nconst dropQuoted = (t) => {\n  const lines = String(t || '').replace(/\\r/g, '').split('\\n');\n  const out = [];\n  for (const line of lines) {\n    if (/^(On .+wrote:|El .+escribi[oó]:|Le .+a [eé]crit\\s?:|-{2,}\\s*Original Message|_{5,})/i.test(line.trim())) break;\n    if (/^\\s*>/.test(line)) continue;\n    out.push(line);\n  }\n  return out.join('\\n').trim();\n};\n\nconst results = [];\nfor (const item of $input.all()) {\n  const j = item.json;\n  let from = addrOf(j.from || j.From);\n  const reply = addrOf(j.replyTo || j['reply-to'] || (j.headers && j.headers['reply-to']));\n  const bodyRaw = j.text || htmlToText(j.html) || j.snippet || '';\n\n  // Shopify contact-form notifications come from a Shopify address with the customer in Reply-To\n  if (reply.email && (/shopify/i.test(from.email) || /^(mailer|no-?reply|notifications?)@/i.test(from.email))) {\n    from = { email: reply.email, name: reply.name || from.name };\n  }\n  if (/shopify/i.test(from.email)) {\n    const m = (bodyRaw.match(/[\\w.+-]+@[\\w-]+\\.[\\w.-]+/g) || []).find((e) => !/shopify/i.test(e));\n    if (m) from.email = m.toLowerCase();\n  }\n\n  const threadId = j.threadId;\n  if (!threadId || !from.email || /mailer-daemon|postmaster/i.test(from.email)) continue;\n\n  const subject = String(j.subject || j.Subject || '(no subject)').trim();\n  const body = dropQuoted(bodyRaw).slice(0, 6000) || bodyRaw.slice(0, 6000);\n  const hay = subject + '\\n' + body;\n\n  const amazon_ids = [...new Set(hay.match(/\\b\\d{3}-\\d{7}-\\d{7}\\b/g) || [])];\n  const nums = new Set();\n  for (const m of hay.matchAll(/#\\s?(\\d{4,7})\\b/g)) nums.add(m[1]);\n  for (const m of hay.matchAll(/\\b(?:order|pedido|bestellung|commande|ordine)\\b\\D{0,14}(\\d{4,7})\\b/gi)) nums.add(m[1]);\n\n  results.push({\n    json: {\n      thread_id: threadId,\n      message_id: j.id,\n      from_email: from.email,\n      from_name: from.name || from.email.split('@')[0],\n      subject,\n      body,\n      sent_at: (j.date && !isNaN(new Date(j.date)) ? new Date(j.date).toISOString() : (j.internalDate ? new Date(Number(j.internalDate)).toISOString() : null)),\n      amazon_ids,\n      shopify_nums: [...nums],\n    },\n  });\n}\nreturn results;\n"
+      },
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "Parse email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\nexisting AS (\n  SELECT c.id, c.status FROM comms_conversations c, p WHERE c.gmail_thread_id = p.j->>'thread_id'\n),\nins AS (\n  INSERT INTO comms_conversations (gmail_thread_id, customer_email, customer_name, subject, status)\n  SELECT p.j->>'thread_id', p.j->>'from_email', p.j->>'from_name', p.j->>'subject', 'inbound'\n  FROM p WHERE NOT EXISTS (SELECT 1 FROM existing)\n  RETURNING id\n),\nconv AS (\n  SELECT id, status AS prior_status FROM existing\n  UNION ALL\n  SELECT id, NULL FROM ins\n),\nmsg AS (\n  INSERT INTO comms_messages (conversation_id, gmail_message_id, direction, body)\n  SELECT conv.id, p.j->>'message_id', 'in', p.j->>'body' FROM conv, p\n  ON CONFLICT (gmail_message_id) DO NOTHING\n  RETURNING id\n)\nSELECT conv.id AS conversation_id,\n       conv.prior_status,\n       (SELECT count(*) FROM msg) AS inserted,\n       (SELECT p.j->'amazon_ids' FROM p) AS amazon_ids,\n       (SELECT p.j->'shopify_nums' FROM p) AS shopify_nums\nFROM conv;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000004",
+      "name": "Save email",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-000000000005",
+              "leftValue": "={{ Number($json.inserted) > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000006",
+      "name": "New message?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\nconv AS (\n  SELECT c.id, c.order_id AS saved_order_id, c.customer_name, c.subject\n  FROM comms_conversations c, p WHERE c.id = (p.j->>'conversation_id')::int\n),\nhist AS (\n  SELECT COALESCE(jsonb_agg(jsonb_build_object('direction', m.direction, 'body', left(m.body, 3000), 'at', m.sent_at)\n                            ORDER BY m.sent_at, m.id), '[]'::jsonb) AS messages\n  FROM comms_messages m, p WHERE m.conversation_id = (p.j->>'conversation_id')::int\n),\namz AS (\n  SELECT o.amazon_order_id AS order_id,\n         to_jsonb(o) AS order_row,\n         (SELECT COALESCE(jsonb_agg(to_jsonb(l)), '[]'::jsonb) FROM amazon_order_lines l WHERE l.amazon_order_id = o.amazon_order_id) AS lines,\n         (SELECT COALESCE(jsonb_agg(to_jsonb(r)), '[]'::jsonb) FROM amazon_customer_returns r WHERE r.amazon_order_id = o.amazon_order_id) AS returns\n  FROM amazon_orders o, p, conv\n  WHERE o.amazon_order_id IN (SELECT jsonb_array_elements_text(p.j->'amazon_ids'))\n     OR o.amazon_order_id = conv.saved_order_id\n  ORDER BY o.order_date DESC LIMIT 1\n),\nshp AS (\n  SELECT ltrim(m.shopify_order_number, '#') AS order_id, to_jsonb(m) AS mcf_row\n  FROM mcf_order_mapping m, p, conv\n  WHERE ltrim(m.shopify_order_number, '#') IN (SELECT jsonb_array_elements_text(p.j->'shopify_nums'))\n     OR ltrim(m.shopify_order_number, '#') = ltrim(conv.saved_order_id, '#')\n  LIMIT 1\n)\nSELECT (p.j->>'conversation_id')::int AS conversation_id,\n       p.j->>'prior_status' AS prior_status,\n       p.j->>'manual_order_id' AS manual_order_id,\n       p.j->'amazon_ids' AS amazon_ids,\n       p.j->'shopify_nums' AS shopify_nums,\n       (SELECT customer_name FROM conv) AS customer_name,\n       (SELECT subject FROM conv) AS subject,\n       (SELECT messages FROM hist) AS messages,\n       (SELECT to_jsonb(amz) FROM amz) AS amazon,\n       (SELECT to_jsonb(shp) FROM shp) AS shopify\nFROM p;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify({conversation_id: $json.conversation_id, prior_status: $json.prior_status, manual_order_id: $json.manual_order_id || null, amazon_ids: $json.amazon_ids || [], shopify_nums: $json.shopify_nums || []})] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000007",
+      "name": "Lookup order",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        960,
+        100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ---- EDIT ME: brand + policy the AI should follow --------------------------------------------\nconst BRAND = 'Gritty Blenders';\nconst POLICY = [\n  'Damaged, defective or wrong item: prefer a free replacement; offer a refund if the customer clearly prefers it.',\n  'Lost in transit / not delivered: free replacement (or refund if they ask), no need for the customer to wait longer.',\n  'Does not fit / changed their mind: return for a refund, we send the return instructions.',\n  'Always put the customer first: be warm, take ownership, never blame the customer, never argue.',\n].join('\\n');\n// -----------------------------------------------------------------------------------------------\n\nconst r = $json;\nconst amazon = r.amazon;\nconst shopify = r.shopify;\nconst found = !!(amazon || shopify);\nconst manual = !found && !!r.manual_order_id;\nconst mode = found || manual ? 'proposal' : 'clarification';\n\nlet status;\nif (mode === 'proposal') status = 'inbound';\nelse status = r.prior_status === 'needs_order_id' ? 'needs_order_id' : 'inbound';\n\nlet order_id = null, order_source = null, order_json = null;\nif (amazon) { order_id = amazon.order_id; order_source = 'amazon'; order_json = { amazon: { order: amazon.order_row, lines: amazon.lines, returns: amazon.returns } }; }\nelse if (shopify) { order_id = shopify.order_id; order_source = 'shopify'; order_json = { shopify: { fulfilment: shopify.mcf_row } }; }\nelse if (manual) { order_id = r.manual_order_id; order_source = 'manual'; order_json = { note: 'Order ID given by the agent, not found in the orders database.' }; }\n\nconst thread = (r.messages || []).map((m) => (m.direction === 'in' ? 'CUSTOMER' : 'US') + ': ' + m.body).join('\\n\\n---\\n\\n').slice(-7000);\nconst orderText = order_json ? JSON.stringify(order_json).slice(0, 6000) : 'none';\n\nlet system, user, model;\nif (mode === 'proposal') {\n  model = 'claude-sonnet-5-5';\n  system = 'You are the customer support lead at ' + BRAND + '. You write replies to customers on behalf of the owner, who reviews every message before it is sent.\\n' +\n    'Customer first: warm, human, brief, take ownership, one short apology at most, a concrete next step. Never blame the customer. Never invent facts, tracking numbers, dates or amounts that are not in the order data.\\n' +\n    'Reply in the same language the customer wrote in. Plain text only, no markdown. Sign off as \"The ' + BRAND + ' team\" (translated if needed).\\n\\n' +\n    'Guidelines:\\n' + POLICY + '\\n\\n' +\n    'Return ONLY a JSON object, no prose, with exactly these keys:\\n' +\n    '{\"recommended\":\"replacement\"|\"refund\"|\"return\",\"reasoning\":\"1-2 sentences for the owner on why\",\"drafts\":{\"replacement\":\"full reply that offers a free replacement\",\"refund\":\"full reply that issues a refund\",\"return\":\"full reply that starts a return and explains the next step\"}}\\n' +\n    'All three drafts must be complete, ready-to-send emails that fit the customer\\'s actual problem.';\n  user = 'Customer: ' + r.customer_name + '\\nSubject: ' + r.subject + '\\n\\nOrder data (may be partial):\\n' + orderText + '\\n\\nConversation so far:\\n' + thread;\n} else {\n  model = 'claude-haiku-5-5';\n  system = 'You write short, friendly customer emails for ' + BRAND + '. The owner reviews each one before sending.\\n' +\n    'Task: we cannot find the customer\\'s order. Ask them for their order ID (Amazon order number like 123-1234567-1234567, or Shopify order number like #1234). ' +\n    'Mention where to find it (confirmation email / Amazon \"Your Orders\"). If they already gave a number we could not match, say we could not find it and ask them to double-check. ' +\n    'Reassure them we will sort it out as soon as we have it. Same language as the customer. Plain text, no markdown. Sign off as \"The ' + BRAND + ' team\".\\n' +\n    'Return ONLY a JSON object: {\"clarification\":\"the full email\"}';\n  const mentioned = [...(r.amazon_ids || []), ...(r.shopify_nums || [])];\n  user = 'Customer: ' + r.customer_name + '\\nSubject: ' + r.subject + '\\nNumbers they mentioned that we could not match: ' + (mentioned.length ? mentioned.join(', ') : 'none') + '\\n\\nConversation so far:\\n' + thread;\n}\n\nreturn [{\n  json: {\n    conversation_id: r.conversation_id,\n    status, mode, order_id, order_source, order_json,\n    llm_request: { model, max_tokens: 2500, system, messages: [{ role: 'user', content: user }] },\n  },\n}];\n"
+      },
+      "id": "00000000-0000-4000-8000-000000000008",
+      "name": "Build prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.llm_request) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000009",
+      "name": "AI draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        100
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "",
+          "name": "Anthropic account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Turn the LLM text into the update payload. Never throws: on failure the card still appears with an empty draft.\nconst ctx = $('Build prompt').item.json;\nconst text = ($json.content && $json.content[0] && $json.content[0].text) || '';\nlet parsed = null;\ntry {\n  const m = text.replace(/```json|```/g, '').match(/\\{[\\s\\S]*\\}/);\n  parsed = m ? JSON.parse(m[0]) : null;\n} catch (e) { parsed = null; }\n\nconst ok = !!parsed;\nlet drafts, recommended, reasoning;\nif (ctx.mode === 'proposal') {\n  const d = (ok && parsed.drafts) || {};\n  drafts = { replacement: d.replacement || '', refund: d.refund || '', return: d.return || '' };\n  recommended = ['replacement', 'refund', 'return'].includes(ok && parsed.recommended) ? parsed.recommended : 'replacement';\n  reasoning = ok ? (parsed.reasoning || '') : 'AI draft failed. Write the reply manually or tap Redraft.';\n} else {\n  drafts = { clarification: (ok && parsed.clarification) || '' };\n  recommended = 'clarification';\n  reasoning = ok ? 'We could not match an order. Ask the customer for their order ID.' : 'AI draft failed. Write the reply manually or tap Redraft.';\n}\n\nreturn [{\n  json: {\n    conversation_id: ctx.conversation_id,\n    status: ctx.status,\n    draft_kind: ctx.mode,\n    order_id: ctx.order_id,\n    order_source: ctx.order_source,\n    order_json: ctx.order_json,\n    recommended,\n    reasoning,\n    drafts,\n  },\n}];\n"
+      },
+      "id": "00000000-0000-4000-8000-000000000010",
+      "name": "Parse AI draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE comms_conversations c SET\n  status = x.status,\n  draft_kind = x.draft_kind,\n  order_id = COALESCE(x.order_id, c.order_id),\n  order_source = COALESCE(x.order_source, c.order_source),\n  order_json = COALESCE(x.order_json, c.order_json),\n  recommended_action = x.recommended,\n  ai_reasoning = x.reasoning,\n  drafts = x.drafts,\n  closed_at = CASE WHEN x.status = 'done' THEN c.closed_at ELSE NULL END,\n  last_message_at = now(),\n  updated_at = now()\nFROM jsonb_to_record($1::jsonb) AS x(conversation_id int, status text, draft_kind text, order_id text, order_source text, order_json jsonb, recommended text, reasoning text, drafts jsonb)\nWHERE c.id = x.conversation_id\nRETURNING c.id, c.status, c.draft_kind;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000011",
+      "name": "Save draft",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1920,
+        100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "content": "## 2. App API (the phone app calls this)\nSet your secret in the \"Check API key\" node. The same key goes into the app.",
+        "width": 1560,
+        "height": 80,
+        "color": 7
+      },
+      "id": "00000000-0000-4000-8000-000000000012",
+      "name": "Note 12",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "comms-api",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000013",
+      "name": "App API",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        520
+      ],
+      "webhookId": "5b0c1a4e-7a3c-4a53-9c11-0d6f2b7e1c01"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-000000000014",
+              "leftValue": "={{ $json.headers['x-api-key'] }}",
+              "rightValue": "CHANGE_ME_API_KEY",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000015",
+      "name": "Check API key",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"error\":\"unauthorized\"}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000016",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "00000000-0000-4000-8000-000000000017",
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "board",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "board"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "00000000-0000-4000-8000-000000000018",
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "get",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "get"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "00000000-0000-4000-8000-000000000019",
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "send",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "send"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "00000000-0000-4000-8000-000000000020",
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "redraft",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "redraft"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "00000000-0000-4000-8000-000000000021",
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "done",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "done"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "00000000-0000-4000-8000-000000000022",
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "history",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "history"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000023",
+      "name": "Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        440,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COALESCE(jsonb_agg(t ORDER BY t.last_message_at DESC), '[]'::jsonb) AS conversations,\n       (SELECT count(*) FROM comms_conversations WHERE status = 'history') AS history_total\nFROM (\n  SELECT c.id, c.customer_name, c.customer_email, c.subject, c.status, c.draft_kind, c.order_id, c.order_source,\n         c.recommended_action, c.last_message_at, c.closed_at, c.final_action,\n         (SELECT left(m.body, 160) FROM comms_messages m WHERE m.conversation_id = c.id AND m.direction = 'in' ORDER BY m.sent_at DESC, m.id DESC LIMIT 1) AS snippet\n  FROM comms_conversations c\n  WHERE c.status IN ('inbound', 'needs_order_id') OR (c.status = 'done' AND c.closed_at > now() - interval '14 days')\n  ORDER BY c.last_message_at DESC\n  LIMIT 300\n) t;",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000024",
+      "name": "Load board",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        700,
+        600
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000025",
+      "name": "Respond board",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        940,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jsonb_build_object(\n  'conversation', to_jsonb(c) - 'gmail_thread_id',\n  'messages', COALESCE((SELECT jsonb_agg(jsonb_build_object('direction', m.direction, 'body', m.body, 'at', m.sent_at) ORDER BY m.sent_at, m.id)\n                        FROM comms_messages m WHERE m.conversation_id = c.id), '[]'::jsonb)\n) AS result\nFROM comms_conversations c WHERE c.id = $1::int;",
+        "options": {
+          "queryReplacement": "={{ [$json.body.id] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000026",
+      "name": "Load conversation",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        700,
+        720
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000027",
+      "name": "Respond conversation",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        940,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT c.id, c.customer_email, c.gmail_thread_id,\n       'Re: ' || regexp_replace(COALESCE(c.subject, ''), '^(re:\\s*)+', '', 'i') AS subject,\n       $2::text AS reply, $3::text AS chosen\nFROM comms_conversations c WHERE c.id = $1::int;",
+        "options": {
+          "queryReplacement": "={{ [$json.body.id, $json.body.reply, $json.body.chosen] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000028",
+      "name": "Load for send",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        700,
+        840
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.customer_email }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.reply }}",
+        "options": {
+          "threadId": "={{ $json.gmail_thread_id }}",
+          "appendAttribution": false
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000029",
+      "name": "Send email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        940,
+        840
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\nm AS (\n  INSERT INTO comms_messages (conversation_id, gmail_message_id, direction, body)\n  SELECT (p.j->>'id')::int, p.j->>'message_id', 'out', p.j->>'reply' FROM p\n  ON CONFLICT (gmail_message_id) DO NOTHING\n  RETURNING id\n)\nUPDATE comms_conversations c SET\n  status = CASE WHEN p.j->>'chosen' = 'clarification' THEN 'needs_order_id' ELSE 'done' END,\n  final_action = p.j->>'chosen',\n  final_reply = p.j->>'reply',\n  draft_kind = NULL, drafts = NULL, recommended_action = NULL, ai_reasoning = NULL,\n  closed_at = CASE WHEN p.j->>'chosen' = 'clarification' THEN NULL ELSE now() END,\n  last_message_at = now(), updated_at = now()\nFROM p\nWHERE c.id = (p.j->>'id')::int\nRETURNING c.id, c.status;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify({id: $('App API').item.json.body.id, reply: $('App API').item.json.body.reply, chosen: $('App API').item.json.body.chosen, message_id: $json.id})] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000030",
+      "name": "Mark sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1180,
+        840
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000031",
+      "name": "Respond sent",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1420,
+        840
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\nu AS (\n  UPDATE comms_conversations c\n  SET order_id = NULLIF(trim(p.j->>'order_id'), ''), updated_at = now()\n  FROM p\n  WHERE c.id = (p.j->>'id')::int AND jsonb_exists(p.j, 'order_id')\n  RETURNING c.id\n)\nSELECT c.id AS conversation_id, c.status AS prior_status,\n       CASE WHEN jsonb_exists(p.j, 'order_id') THEN NULLIF(trim(p.j->>'order_id'), '') ELSE c.order_id END AS order_id,\n       COALESCE(c.subject, '') || E'\n' || COALESCE((SELECT string_agg(m.body, E'\n') FROM comms_messages m WHERE m.conversation_id = c.id AND m.direction = 'in'), '') AS thread_text\nFROM comms_conversations c, p\nWHERE c.id = (p.j->>'id')::int;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify({id: $json.body.id, ...($json.body.order_id !== undefined ? {order_id: $json.body.order_id} : {})})] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000032",
+      "name": "Load for redraft",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        700,
+        1000
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Redraft path: build lookup candidates from the order ID typed in the app, or else from the saved thread text.\nconst oid = String($json.order_id || '').trim();\nlet amazon_ids = [], shopify_nums = [], manual_order_id = oid || null;\nif (oid) {\n  if (/^\\d{3}-\\d{7}-\\d{7}$/.test(oid)) amazon_ids = [oid]; else shopify_nums = [oid.replace(/^#/, '')];\n} else {\n  const hay = String($json.thread_text || '');\n  amazon_ids = [...new Set(hay.match(/\\b\\d{3}-\\d{7}-\\d{7}\\b/g) || [])];\n  const nums = new Set();\n  for (const m of hay.matchAll(/#\\s?(\\d{4,7})\\b/g)) nums.add(m[1]);\n  for (const m of hay.matchAll(/\\b(?:order|pedido|bestellung|commande|ordine)\\b\\D{0,14}(\\d{4,7})\\b/gi)) nums.add(m[1]);\n  shopify_nums = [...nums];\n}\nreturn [{ json: { conversation_id: $json.conversation_id, prior_status: $json.prior_status, manual_order_id, amazon_ids, shopify_nums } }];\n"
+      },
+      "id": "00000000-0000-4000-8000-000000000033",
+      "name": "Order candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        940,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\nconv AS (\n  SELECT c.id, c.order_id AS saved_order_id, c.customer_name, c.subject\n  FROM comms_conversations c, p WHERE c.id = (p.j->>'conversation_id')::int\n),\nhist AS (\n  SELECT COALESCE(jsonb_agg(jsonb_build_object('direction', m.direction, 'body', left(m.body, 3000), 'at', m.sent_at)\n                            ORDER BY m.sent_at, m.id), '[]'::jsonb) AS messages\n  FROM comms_messages m, p WHERE m.conversation_id = (p.j->>'conversation_id')::int\n),\namz AS (\n  SELECT o.amazon_order_id AS order_id,\n         to_jsonb(o) AS order_row,\n         (SELECT COALESCE(jsonb_agg(to_jsonb(l)), '[]'::jsonb) FROM amazon_order_lines l WHERE l.amazon_order_id = o.amazon_order_id) AS lines,\n         (SELECT COALESCE(jsonb_agg(to_jsonb(r)), '[]'::jsonb) FROM amazon_customer_returns r WHERE r.amazon_order_id = o.amazon_order_id) AS returns\n  FROM amazon_orders o, p, conv\n  WHERE o.amazon_order_id IN (SELECT jsonb_array_elements_text(p.j->'amazon_ids'))\n     OR o.amazon_order_id = conv.saved_order_id\n  ORDER BY o.order_date DESC LIMIT 1\n),\nshp AS (\n  SELECT ltrim(m.shopify_order_number, '#') AS order_id, to_jsonb(m) AS mcf_row\n  FROM mcf_order_mapping m, p, conv\n  WHERE ltrim(m.shopify_order_number, '#') IN (SELECT jsonb_array_elements_text(p.j->'shopify_nums'))\n     OR ltrim(m.shopify_order_number, '#') = ltrim(conv.saved_order_id, '#')\n  LIMIT 1\n)\nSELECT (p.j->>'conversation_id')::int AS conversation_id,\n       p.j->>'prior_status' AS prior_status,\n       p.j->>'manual_order_id' AS manual_order_id,\n       p.j->'amazon_ids' AS amazon_ids,\n       p.j->'shopify_nums' AS shopify_nums,\n       (SELECT customer_name FROM conv) AS customer_name,\n       (SELECT subject FROM conv) AS subject,\n       (SELECT messages FROM hist) AS messages,\n       (SELECT to_jsonb(amz) FROM amz) AS amazon,\n       (SELECT to_jsonb(shp) FROM shp) AS shopify\nFROM p;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify({conversation_id: $json.conversation_id, prior_status: $json.prior_status, manual_order_id: $json.manual_order_id || null, amazon_ids: $json.amazon_ids || [], shopify_nums: $json.shopify_nums || []})] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000034",
+      "name": "Lookup order (redraft)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1180,
+        1000
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ---- EDIT ME: brand + policy the AI should follow --------------------------------------------\nconst BRAND = 'Gritty Blenders';\nconst POLICY = [\n  'Damaged, defective or wrong item: prefer a free replacement; offer a refund if the customer clearly prefers it.',\n  'Lost in transit / not delivered: free replacement (or refund if they ask), no need for the customer to wait longer.',\n  'Does not fit / changed their mind: return for a refund, we send the return instructions.',\n  'Always put the customer first: be warm, take ownership, never blame the customer, never argue.',\n].join('\\n');\n// -----------------------------------------------------------------------------------------------\n\nconst r = $json;\nconst amazon = r.amazon;\nconst shopify = r.shopify;\nconst found = !!(amazon || shopify);\nconst manual = !found && !!r.manual_order_id;\nconst mode = found || manual ? 'proposal' : 'clarification';\n\nlet status;\nif (mode === 'proposal') status = 'inbound';\nelse status = r.prior_status === 'needs_order_id' ? 'needs_order_id' : 'inbound';\n\nlet order_id = null, order_source = null, order_json = null;\nif (amazon) { order_id = amazon.order_id; order_source = 'amazon'; order_json = { amazon: { order: amazon.order_row, lines: amazon.lines, returns: amazon.returns } }; }\nelse if (shopify) { order_id = shopify.order_id; order_source = 'shopify'; order_json = { shopify: { fulfilment: shopify.mcf_row } }; }\nelse if (manual) { order_id = r.manual_order_id; order_source = 'manual'; order_json = { note: 'Order ID given by the agent, not found in the orders database.' }; }\n\nconst thread = (r.messages || []).map((m) => (m.direction === 'in' ? 'CUSTOMER' : 'US') + ': ' + m.body).join('\\n\\n---\\n\\n').slice(-7000);\nconst orderText = order_json ? JSON.stringify(order_json).slice(0, 6000) : 'none';\n\nlet system, user, model;\nif (mode === 'proposal') {\n  model = 'claude-sonnet-5-5';\n  system = 'You are the customer support lead at ' + BRAND + '. You write replies to customers on behalf of the owner, who reviews every message before it is sent.\\n' +\n    'Customer first: warm, human, brief, take ownership, one short apology at most, a concrete next step. Never blame the customer. Never invent facts, tracking numbers, dates or amounts that are not in the order data.\\n' +\n    'Reply in the same language the customer wrote in. Plain text only, no markdown. Sign off as \"The ' + BRAND + ' team\" (translated if needed).\\n\\n' +\n    'Guidelines:\\n' + POLICY + '\\n\\n' +\n    'Return ONLY a JSON object, no prose, with exactly these keys:\\n' +\n    '{\"recommended\":\"replacement\"|\"refund\"|\"return\",\"reasoning\":\"1-2 sentences for the owner on why\",\"drafts\":{\"replacement\":\"full reply that offers a free replacement\",\"refund\":\"full reply that issues a refund\",\"return\":\"full reply that starts a return and explains the next step\"}}\\n' +\n    'All three drafts must be complete, ready-to-send emails that fit the customer\\'s actual problem.';\n  user = 'Customer: ' + r.customer_name + '\\nSubject: ' + r.subject + '\\n\\nOrder data (may be partial):\\n' + orderText + '\\n\\nConversation so far:\\n' + thread;\n} else {\n  model = 'claude-haiku-5-5';\n  system = 'You write short, friendly customer emails for ' + BRAND + '. The owner reviews each one before sending.\\n' +\n    'Task: we cannot find the customer\\'s order. Ask them for their order ID (Amazon order number like 123-1234567-1234567, or Shopify order number like #1234). ' +\n    'Mention where to find it (confirmation email / Amazon \"Your Orders\"). If they already gave a number we could not match, say we could not find it and ask them to double-check. ' +\n    'Reassure them we will sort it out as soon as we have it. Same language as the customer. Plain text, no markdown. Sign off as \"The ' + BRAND + ' team\".\\n' +\n    'Return ONLY a JSON object: {\"clarification\":\"the full email\"}';\n  const mentioned = [...(r.amazon_ids || []), ...(r.shopify_nums || [])];\n  user = 'Customer: ' + r.customer_name + '\\nSubject: ' + r.subject + '\\nNumbers they mentioned that we could not match: ' + (mentioned.length ? mentioned.join(', ') : 'none') + '\\n\\nConversation so far:\\n' + thread;\n}\n\nreturn [{\n  json: {\n    conversation_id: r.conversation_id,\n    status, mode, order_id, order_source, order_json,\n    llm_request: { model, max_tokens: 2500, system, messages: [{ role: 'user', content: user }] },\n  },\n}];\n"
+      },
+      "id": "00000000-0000-4000-8000-000000000035",
+      "name": "Build prompt (redraft)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.llm_request) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000036",
+      "name": "AI draft (redraft)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1660,
+        1000
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "",
+          "name": "Anthropic account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Turn the LLM text into the update payload. Never throws: on failure the card still appears with an empty draft.\nconst ctx = $('Build prompt (redraft)').item.json;\nconst text = ($json.content && $json.content[0] && $json.content[0].text) || '';\nlet parsed = null;\ntry {\n  const m = text.replace(/```json|```/g, '').match(/\\{[\\s\\S]*\\}/);\n  parsed = m ? JSON.parse(m[0]) : null;\n} catch (e) { parsed = null; }\n\nconst ok = !!parsed;\nlet drafts, recommended, reasoning;\nif (ctx.mode === 'proposal') {\n  const d = (ok && parsed.drafts) || {};\n  drafts = { replacement: d.replacement || '', refund: d.refund || '', return: d.return || '' };\n  recommended = ['replacement', 'refund', 'return'].includes(ok && parsed.recommended) ? parsed.recommended : 'replacement';\n  reasoning = ok ? (parsed.reasoning || '') : 'AI draft failed. Write the reply manually or tap Redraft.';\n} else {\n  drafts = { clarification: (ok && parsed.clarification) || '' };\n  recommended = 'clarification';\n  reasoning = ok ? 'We could not match an order. Ask the customer for their order ID.' : 'AI draft failed. Write the reply manually or tap Redraft.';\n}\n\nreturn [{\n  json: {\n    conversation_id: ctx.conversation_id,\n    status: ctx.status,\n    draft_kind: ctx.mode,\n    order_id: ctx.order_id,\n    order_source: ctx.order_source,\n    order_json: ctx.order_json,\n    recommended,\n    reasoning,\n    drafts,\n  },\n}];\n"
+      },
+      "id": "00000000-0000-4000-8000-000000000037",
+      "name": "Parse AI draft (redraft)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1900,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE comms_conversations c SET\n  status = x.status,\n  draft_kind = x.draft_kind,\n  order_id = COALESCE(x.order_id, c.order_id),\n  order_source = COALESCE(x.order_source, c.order_source),\n  order_json = COALESCE(x.order_json, c.order_json),\n  recommended_action = x.recommended,\n  ai_reasoning = x.reasoning,\n  drafts = x.drafts,\n  closed_at = CASE WHEN x.status = 'done' THEN c.closed_at ELSE NULL END,\n  last_message_at = now(),\n  updated_at = now()\nFROM jsonb_to_record($1::jsonb) AS x(conversation_id int, status text, draft_kind text, order_id text, order_source text, order_json jsonb, recommended text, reasoning text, drafts jsonb)\nWHERE c.id = x.conversation_id\nRETURNING c.id, c.status, c.draft_kind;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000038",
+      "name": "Save draft (redraft)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2140,
+        1000
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000039",
+      "name": "Respond draft ready",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2380,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE comms_conversations SET status = 'done', final_action = COALESCE($2::text, 'closed'),\n  draft_kind = NULL, drafts = NULL, recommended_action = NULL, ai_reasoning = NULL,\n  closed_at = now(), updated_at = now()\nWHERE id = $1::int\nRETURNING id, status;",
+        "options": {
+          "queryReplacement": "={{ [$json.body.id, $json.body.chosen || null] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000040",
+      "name": "Mark done",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        700,
+        1160
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000041",
+      "name": "Respond done",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        940,
+        1160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT '%' || replace(replace(COALESCE($1::text, ''), '%', ''), '_', '') || '%' AS q, COALESCE($2::int, 0) AS off),\nm AS (\n  SELECT c.id, c.customer_name, c.customer_email, c.subject, c.last_message_at\n  FROM comms_conversations c, p\n  WHERE c.status = 'history'\n    AND (p.q = '%%' OR c.customer_name ILIKE p.q OR c.customer_email ILIKE p.q OR c.subject ILIKE p.q\n         OR EXISTS (SELECT 1 FROM comms_messages x WHERE x.conversation_id = c.id AND x.body ILIKE p.q))\n)\nSELECT jsonb_build_object(\n  'total', (SELECT count(*) FROM m),\n  'items', COALESCE((SELECT jsonb_agg(t ORDER BY t.last_message_at DESC) FROM (\n      SELECT m.*, (SELECT left(x.body, 160) FROM comms_messages x WHERE x.conversation_id = m.id ORDER BY x.sent_at DESC, x.id DESC LIMIT 1) AS snippet\n      FROM m ORDER BY m.last_message_at DESC LIMIT 40 OFFSET (SELECT off FROM p)) t), '[]'::jsonb)\n) AS result;",
+        "options": {
+          "queryReplacement": "={{ [$json.body.q || \"\", $json.body.offset || 0] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000042",
+      "name": "Load history",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        700,
+        1320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000043",
+      "name": "Respond history",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        940,
+        1320
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3. One-off history scan (run manually)\nEdit the Config node (date, limit), then click \"Test workflow\". Stores old emails in the History tab. No AI is called, nothing is sent.",
+        "width": 1560,
+        "height": 100,
+        "color": 6
+      },
+      "id": "00000000-0000-4000-8000-000000000044",
+      "name": "Note 44",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        1500
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "00000000-0000-4000-8000-000000000045",
+      "name": "Run history scan",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        1700
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ---- EDIT ME: what the one-off history scan should read ------------------------------------\nconst AFTER = '2025/01/01';   // only emails received after this date (YYYY/MM/DD)\nconst LIMIT = 2000;           // max emails to read in one run; raise it for a bigger mailbox\nconst SKIP = '-category:promotions -category:social -category:updates -category:forums';\n// -----------------------------------------------------------------------------------------------\nreturn [{ json: { query: 'in:inbox -from:me after:' + AFTER + ' ' + SKIP, limit: LIMIT } }];\n"
+      },
+      "id": "00000000-0000-4000-8000-000000000046",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        1700
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": "={{ $json.limit }}",
+        "simple": false,
+        "filters": {
+          "q": "={{ $json.query }}"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000047",
+      "name": "Gmail: read old emails",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        480,
+        1700
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Normalise a Gmail message into {thread_id, message_id, from_email, from_name, subject, body, amazon_ids, shopify_nums}\nconst addrOf = (v) => {\n  if (!v) return { email: '', name: '' };\n  if (typeof v === 'string') {\n    const m = v.match(/^\\s*\"?([^\"<]*?)\"?\\s*<([^>]+)>\\s*$/);\n    return m ? { name: m[1].trim(), email: m[2].trim().toLowerCase() } : { name: '', email: v.trim().toLowerCase() };\n  }\n  const first = (v.value && v.value[0]) || (Array.isArray(v) ? v[0] : v);\n  return { email: String((first && first.address) || '').toLowerCase(), name: (first && first.name) || '' };\n};\nconst htmlToText = (h) => String(h || '')\n  .replace(/<(style|script)[\\s\\S]*?<\\/\\1>/gi, ' ')\n  .replace(/<br\\s*\\/?>|<\\/p>|<\\/div>|<\\/tr>/gi, '\\n')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, \"'\").replace(/&quot;/g, '\"')\n  .replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim();\nconst dropQuoted = (t) => {\n  const lines = String(t || '').replace(/\\r/g, '').split('\\n');\n  const out = [];\n  for (const line of lines) {\n    if (/^(On .+wrote:|El .+escribi[oó]:|Le .+a [eé]crit\\s?:|-{2,}\\s*Original Message|_{5,})/i.test(line.trim())) break;\n    if (/^\\s*>/.test(line)) continue;\n    out.push(line);\n  }\n  return out.join('\\n').trim();\n};\n\nconst results = [];\nfor (const item of $input.all()) {\n  const j = item.json;\n  let from = addrOf(j.from || j.From);\n  const reply = addrOf(j.replyTo || j['reply-to'] || (j.headers && j.headers['reply-to']));\n  const bodyRaw = j.text || htmlToText(j.html) || j.snippet || '';\n\n  // Shopify contact-form notifications come from a Shopify address with the customer in Reply-To\n  if (reply.email && (/shopify/i.test(from.email) || /^(mailer|no-?reply|notifications?)@/i.test(from.email))) {\n    from = { email: reply.email, name: reply.name || from.name };\n  }\n  if (/shopify/i.test(from.email)) {\n    const m = (bodyRaw.match(/[\\w.+-]+@[\\w-]+\\.[\\w.-]+/g) || []).find((e) => !/shopify/i.test(e));\n    if (m) from.email = m.toLowerCase();\n  }\n\n  const threadId = j.threadId;\n  if (!threadId || !from.email || /mailer-daemon|postmaster/i.test(from.email)) continue;\n\n  const subject = String(j.subject || j.Subject || '(no subject)').trim();\n  const body = dropQuoted(bodyRaw).slice(0, 6000) || bodyRaw.slice(0, 6000);\n  const hay = subject + '\\n' + body;\n\n  const amazon_ids = [...new Set(hay.match(/\\b\\d{3}-\\d{7}-\\d{7}\\b/g) || [])];\n  const nums = new Set();\n  for (const m of hay.matchAll(/#\\s?(\\d{4,7})\\b/g)) nums.add(m[1]);\n  for (const m of hay.matchAll(/\\b(?:order|pedido|bestellung|commande|ordine)\\b\\D{0,14}(\\d{4,7})\\b/gi)) nums.add(m[1]);\n\n  results.push({\n    json: {\n      thread_id: threadId,\n      message_id: j.id,\n      from_email: from.email,\n      from_name: from.name || from.email.split('@')[0],\n      subject,\n      body,\n      sent_at: (j.date && !isNaN(new Date(j.date)) ? new Date(j.date).toISOString() : (j.internalDate ? new Date(Number(j.internalDate)).toISOString() : null)),\n      amazon_ids,\n      shopify_nums: [...nums],\n    },\n  });\n}\nreturn results;\n"
+      },
+      "id": "00000000-0000-4000-8000-000000000048",
+      "name": "Parse old email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        1700
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\nc AS (\n  INSERT INTO comms_conversations (gmail_thread_id, customer_email, customer_name, subject, status, last_message_at, created_at)\n  SELECT p.j->>'thread_id', p.j->>'from_email', p.j->>'from_name', p.j->>'subject', 'history',\n         COALESCE((p.j->>'sent_at')::timestamptz, now()), COALESCE((p.j->>'sent_at')::timestamptz, now())\n  FROM p\n  ON CONFLICT (gmail_thread_id) DO UPDATE\n    SET last_message_at = GREATEST(comms_conversations.last_message_at, EXCLUDED.last_message_at)\n  RETURNING id\n)\nINSERT INTO comms_messages (conversation_id, gmail_message_id, direction, body, sent_at)\nSELECT c.id, p.j->>'message_id', 'in', p.j->>'body', COALESCE((p.j->>'sent_at')::timestamptz, now()) FROM c, p\nON CONFLICT (gmail_message_id) DO NOTHING\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000049",
+      "name": "Save to history",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        960,
+        1700
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Railway Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    }
+  ],
+  "connections": {
+    "Gmail inbound": {
+      "main": [
+        [
+          {
+            "node": "Parse email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse email": {
+      "main": [
+        [
+          {
+            "node": "Save email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save email": {
+      "main": [
+        [
+          {
+            "node": "New message?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New message?": {
+      "main": [
+        [
+          {
+            "node": "Lookup order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup order": {
+      "main": [
+        [
+          {
+            "node": "Build prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build prompt": {
+      "main": [
+        [
+          {
+            "node": "AI draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI draft": {
+      "main": [
+        [
+          {
+            "node": "Parse AI draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI draft": {
+      "main": [
+        [
+          {
+            "node": "Save draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "App API": {
+      "main": [
+        [
+          {
+            "node": "Check API key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check API key": {
+      "main": [
+        [
+          {
+            "node": "Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action": {
+      "main": [
+        [
+          {
+            "node": "Load board",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Load conversation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Load for send",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Load for redraft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Load history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load board": {
+      "main": [
+        [
+          {
+            "node": "Respond board",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load conversation": {
+      "main": [
+        [
+          {
+            "node": "Respond conversation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load for send": {
+      "main": [
+        [
+          {
+            "node": "Send email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send email": {
+      "main": [
+        [
+          {
+            "node": "Mark sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark sent": {
+      "main": [
+        [
+          {
+            "node": "Respond sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load for redraft": {
+      "main": [
+        [
+          {
+            "node": "Order candidates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Order candidates": {
+      "main": [
+        [
+          {
+            "node": "Lookup order (redraft)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup order (redraft)": {
+      "main": [
+        [
+          {
+            "node": "Build prompt (redraft)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build prompt (redraft)": {
+      "main": [
+        [
+          {
+            "node": "AI draft (redraft)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI draft (redraft)": {
+      "main": [
+        [
+          {
+            "node": "Parse AI draft (redraft)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI draft (redraft)": {
+      "main": [
+        [
+          {
+            "node": "Save draft (redraft)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save draft (redraft)": {
+      "main": [
+        [
+          {
+            "node": "Respond draft ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark done": {
+      "main": [
+        [
+          {
+            "node": "Respond done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load history": {
+      "main": [
+        [
+          {
+            "node": "Respond history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run history scan": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Gmail: read old emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail: read old emails": {
+      "main": [
+        [
+          {
+            "node": "Parse old email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse old email": {
+      "main": [
+        [
+          {
+            "node": "Save to history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

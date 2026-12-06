@@ -7,6 +7,8 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const N8N_URL = (process.env.N8N_URL || 'http://localhost:5678').replace(/\/$/, '');
 const WEBHOOK = `${N8N_URL}/webhook/comms-api`;
+// Secret shared with the n8n "Check API key" node. Kept on the server so the browser never needs it.
+const API_KEY = process.env.API_KEY || '';
 
 app.disable('x-powered-by');
 app.get('/health', (_req, res) => res.json({ ok: true }));
@@ -15,7 +17,7 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
   try {
     const r = await fetch(WEBHOOK, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': req.get('x-api-key') || '' },
+      headers: { 'content-type': 'application/json', 'x-api-key': API_KEY },
       body: JSON.stringify(req.body || {}),
       signal: AbortSignal.timeout(100000),
     });

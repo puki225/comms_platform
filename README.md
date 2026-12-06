@@ -42,7 +42,7 @@ Shopify admin → Settings → Notifications → Sender email / customer email f
    - **Gmail OAuth2** (nodes: `Gmail inbound`, `Send email`)
    - **Postgres** pointing at the Railway DB (all `Postgres` nodes; name it "Railway Postgres")
    - **Anthropic API** (the two `AI draft` nodes)
-3. Open node **Check API key** and replace `CHANGE_ME_API_KEY` with a long random string. This is the key you type into the app.
+3. Open node **Check API key** and replace `CHANGE_ME_API_KEY` with a long random string. Set the same value as `API_KEY` on the Railway app service.
 4. Optional: in the two `Build prompt` nodes edit `BRAND` and `POLICY` (your rules for when to replace / refund / return). Keep both copies in sync.
 5. **Activate** the workflow. The production webhook is `https://<your-n8n>/webhook/comms-api`.
 
@@ -50,13 +50,13 @@ Shopify admin → Settings → Notifications → Sender email / customer email f
 In the workflow, open the **Config** node (bottom row, "One-off history scan"): set `AFTER` (e.g. `2025/01/01`) and `LIMIT`, then click **Execute workflow** on the *Run history scan* trigger. It reads `in:inbox -from:me` (skipping Promotions/Social/Updates/Forums), saves each thread as `history`, and can be re-run safely (duplicates are ignored). Start with a small `LIMIT` (e.g. 50) to check it works, then raise it. It does not need the workflow to be active.
 
 ### 4. Deploy the app (Railway)
-New service from this repo. Variable: `N8N_URL=https://<your-n8n-host>` (no trailing slash, no `/webhook`). Railway runs `node server.js`; health check is `/health`.
+New service from this repo. Variables: `N8N_URL=https://<your-n8n-host>` (no trailing slash, no `/webhook`) and `API_KEY=<the same secret you put in the n8n "Check API key" node>`. Railway runs `node server.js`; health check is `/health`.
 
 ### 5. iPhone
-Open the Railway URL in **Safari → Share → Add to Home Screen**. First launch asks for the access key (stored on the phone only; ⚙︎ changes it).
+Open the Railway URL in **Safari → Share → Add to Home Screen**. There is no login screen: the server adds `API_KEY` when it talks to n8n.
 
 ## Costs & safety notes
 - Proposals use `claude-sonnet-5-5`, clarification emails `claude-haiku-5-5` (set in `Build prompt`). One call per inbound email.
-- The access key protects the n8n webhook. Anyone with the app URL still sees the login screen only, never data.
+- The app has no login. `API_KEY` only stops people calling the n8n webhook directly. **Anyone who knows the app URL can read your customers' emails and send replies**, so keep the URL private.
 - If the AI call fails, the card still appears with an empty draft and a note; tap **Redraft**.
 - Shopify-number matching uses `mcf_order_mapping` (limited detail). Add a Shopify node in the lookup step if you want line items for Shopify-only orders.

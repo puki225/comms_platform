@@ -68,3 +68,6 @@ Open the Railway URL in **Safari → Share → Add to Home Screen**. There is no
 
 ### Sending from Zoho
 Replies go out from your official Zoho address, with `Reply-To` set to your Gmail. Edit the two constants in the `Mail settings (EDIT ME)` node: `FROM` (your Zoho address or an alias on that account) and `REPLY_TO` (the Gmail that receives Shopify's forwards). A customer's answer lands in Gmail as a new thread; the board attaches it to their open "Order ID" conversation by email address.
+
+### One ticket per customer
+A new email from someone who already has an open ticket (Inbound or Order ID, matched by their email address) is added to that ticket instead of creating a second card. For tickets that already exist as duplicates, open one and tap **Merge into this ticket**: every other non-History ticket from the same email is folded into it, then re-draft (**Match**) to refresh the AI reply. If you re-import the workflow, the new `Merge tickets` node (action `merge`) comes with it.

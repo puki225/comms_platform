@@ -68,6 +68,11 @@ Open the Railway URL in **Safari → Share → Add to Home Screen**. There is no
 ### Sending
 Replies are sent by the Gmail node `Send email` from the Gmail account you connect, inside the customer's Gmail thread. A customer's answer to a Shopify contact-form mail may arrive as a new thread; the board attaches it to their open "Order ID" conversation by email address.
 
+### Refund / replacement buttons
+In a Processing ticket's panel (action `act`): **Start refund** and **MCF replacement**. Sending an email never starts a refund or replacement any more; only these buttons do, and only from Processing, once per ticket.
+- **Start refund:** records that the refund started (Amazon has no API for sellers to issue a refund, so you press refund in Seller Central or Shopify). The ticket then waits for Amazon to show the refund event.
+- **MCF replacement:** you type the ship-to address; n8n builds the MCF order from the order's items (SKU + quantity from the finance DB) and POSTs it to your proxy `/mcf/create` (node `Create MCF order (via proxy)`: put your `x-api-key` there). Only if Amazon answers successfully is the ticket marked started (id `Replacement-<order id>`), and the 15-minute check then looks that id up. Edit `mcfId` / `SPEED` in the `Plan action` node. Every item of the order is sent.
+
 ### Stage machine and Amazon confirmation
 No new credential: the `Ask Amazon (via proxy)` node sends the same `x-api-key` header your other workflows use for the proxy. Replace `PASTE_YOUR_PROXY_API_KEY` in that node (or switch it to whatever auth you already use).
 Every stage change goes through one function (the `stage.js` block at the top of `Build prompt`, `Stage check (send)`, `Stage check (close)` and `Judge Amazon response`). Anything not listed there is refused (HTTP 409 and the app shows the reason), and every move is written to `comms_stage_log` and the ticket's `status` column that the board reads.

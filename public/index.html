@@ -211,7 +211,7 @@ function badgesFor(c) {
   } else if (c.status === 'needs_order_id') {
     b.push([c.draft_kind === 'clarification' ? 'Customer replied, no order ID' : 'Waiting for customer', c.draft_kind ? 'bad' : '']);
   } else if (c.status === 'processing') {
-    if (ACTIONS[c.final_action]) b.push(['Reply sent · ' + ACTIONS[c.final_action] + ' to process', 'warn']);
+    if (c.action_sent_at && (c.final_action === 'refund' || c.final_action === 'replacement')) b.push([ACTIONS[c.final_action] + ' started · waiting for Amazon', 'warn']);
     else if (c.draft_kind === 'proposal') b.push(['Draft ready' + (c.recommended_action ? ' · ' + (ACTIONS[c.recommended_action] || '') : ''), 'ok']);
     else b.push(['Order matched', '']);
   } else b.push([c.final_action ? (ACTIONS[c.final_action] || (c.final_action === 'closed' ? 'Closed' : 'Replied')) : 'Done', 'ok']);
@@ -239,7 +239,7 @@ function renderBoard() {
 
 /* ---------- detail ---------- */
 async function openConv(id) {
-  S.open = id; S.detail = null; S.edits = {}; S.armed = false;
+  S.open = id; S.detail = null; S.edits = {}; S.armed = false; S.repl = false; S.addr = null;
   $('sheet').classList.add('on'); renderSheet();
   try {
     S.detail = (await api('get', { id })).result; S.related = 0; S.order = null;
@@ -291,6 +291,47 @@ function orderBox(c) {
   return d;
 }
 
+/* ---------- refund / replacement buttons (n8n starts the flow; Amazon confirmation moves it to Done) ---------- */
+const ADDR_FIELDS = [['name', 'Full name'], ['line1', 'Address line 1'], ['line2', 'Address line 2 (optional)'], ['city', 'City'], ['state', 'County / state (optional)'], ['postal', 'Postcode'], ['country', 'Country code (GB)'], ['phone', 'Phone (optional)']];
+function actionBox(c) {
+  const started = c.action_sent_at && ACTIONS[c.final_action] && c.final_action !== 'return';
+  if (started) {
+    const sum = S.actSummary && S.actSummary.id === c.id ? S.actSummary.summary : null;
+    const box = h('div', { class: 'box' }, h('h3', {}, c.final_action === 'refund' ? 'Refund started · waiting for Amazon' : 'Replacement started · waiting for Amazon'),
+      h('p', { class: 'reasoning' }, c.final_action === 'refund'
+        ? 'Issue the refund in Seller Central (Amazon order) or Shopify. This ticket moves to Done by itself once Amazon shows the refund (checked every 15 min).'
+        : 'MCF order ' + (c.mcf_order_id || '') + ' was accepted by Amazon. This ticket moves to Done by itself once Amazon confirms it (checked every 15 min).'));
+    if (sum && c.final_action === 'refund') {
+      box.append(h('p', { class: 'reasoning' }, 'Order ' + sum.order_id + (sum.total != null ? ' · total ' + Number(sum.total).toFixed(2) + ' ' + (sum.currency || '') : '')));
+      for (const i of sum.items || []) box.append(h('p', { class: 'reasoning' }, (i.qty || 1) + ' × ' + (i.title || i.sku) + (i.asin ? ' · ' + i.asin : '')));
+    }
+    return box;
+  }
+  const box = h('div', { class: 'box' }, h('h3', {}, 'Order matched · take action'),
+    h('p', { class: 'reasoning' }, 'Reply to the customer below. These buttons start the flow; the ticket only reaches Done after Amazon confirms it.'));
+  if (!c.order_id) { box.append(h('p', { class: 'reasoning' }, 'Enter the order ID below first.')); return box; }
+  box.append(h('div', { class: 'inline' },
+    h('button', { class: 'btn', style: 'flex:1', disabled: S.busy, onclick: () => startAction('refund') }, 'Start refund'),
+    h('button', { class: 'btn', style: 'flex:1', disabled: S.busy, onclick: () => { S.repl = !S.repl; S.addr = S.addr || { name: c.customer_name || '', country: 'GB' }; renderSheet(); } }, 'MCF replacement')));
+  if (S.repl) {
+    box.append(h('p', { class: 'reasoning' }, 'Ship-to address (from the customer\'s email). All items of the order are sent via Amazon MCF.'));
+    for (const [k, label] of ADDR_FIELDS) box.append(h('div', { class: 'inline' }, h('input', { placeholder: label, value: S.addr[k] || '', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', oninput: (e) => { S.addr[k] = e.target.value; } })));
+    box.append(h('div', { class: 'inline' }, h('button', { class: 'btn primary', disabled: S.busy, onclick: () => startAction('replacement') }, 'Create replacement order')));
+  }
+  return box;
+}
+async function startAction(kind) {
+  const c = S.detail.conversation;
+  const msg = kind === 'refund' ? 'Start the refund for order ' + c.order_id + '?\nThe ticket will wait for Amazon to confirm it.' : 'Create an Amazon MCF replacement order for ' + c.order_id + '? This ships product to ' + ((S.addr && S.addr.line1) || '') + '.';
+  if (!confirm(msg)) return;
+  S.busy = true; renderSheet(); toast(kind === 'refund' ? 'Starting refund…' : 'Creating MCF order…', 12000);
+  try {
+    const r = await api('act', { id: S.open, kind, address: kind === 'replacement' ? S.addr : undefined });
+    S.actSummary = { id: S.open, summary: r.summary }; S.repl = false; S.busy = false;
+    S.detail = (await api('get', { id: S.open })).result; renderSheet(); toast(kind === 'refund' ? 'Refund started ✓' : 'MCF order created ✓ ' + (r.mcf_order_id || ''), 4000);
+  } catch (e) { S.busy = false; renderSheet(); toast(e.message, 6000); }
+}
+
 function renderSheet() {
   const body = $('sh-body'), foot = $('sh-foot');
   body.replaceChildren(); foot.replaceChildren();
@@ -312,8 +353,7 @@ function renderSheet() {
     body.append(h('div', { class: 'box' }, h('h3', {}, 'Old email · not active'), h('p', { class: 'reasoning' }, 'Bring it to Inbound to match the order and get an AI-drafted reply.'), h('div', { class: 'inline' }, oi)));
     foot.append(h('button', { class: 'btn primary', id: 'activate', onclick: () => activate(oi.value) }, 'Bring to Inbound'));
   } else if (!done) {
-    if (c.status === 'processing') body.append(h('div', { class: 'box' }, h('h3', {}, ACTIONS[c.final_action] ? 'Reply sent · ' + ACTIONS[c.final_action] : 'Order matched · processing'),
-      h('p', { class: 'reasoning' }, ACTIONS[c.final_action] ? 'Do the ' + ACTIONS[c.final_action].toLowerCase() + ' in Shopify / Amazon. It moves to Done by itself only when Amazon returns a successful response (refund booked, or the MCF replacement order accepted). Checked every 15 min.' : 'Reply to the customer below. After you send an option it stays in Processing until Amazon confirms the refund / replacement.')));
+    if (c.status === 'processing') body.append(actionBox(c));
     const oi = h('input', { id: 'order-input', placeholder: 'Amazon 123-1234567-1234567 or Shopify #1234', value: c.order_id || '', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
     const matcher = h('div', { class: 'box' }, h('h3', {}, c.order_json ? 'Wrong order?' : 'No order matched, enter it here'),
       h('div', { class: 'inline' }, oi, h('button', { class: 'btn', disabled: S.busy, onclick: () => redraft(oi.value) }, 'Match')));

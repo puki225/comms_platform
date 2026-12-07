@@ -53,6 +53,9 @@ Shopify admin → Settings → Notifications → Sender email / customer email f
 ### 3b. Scan your old emails into History (once)
 In the workflow, open the **Config** node (bottom row, "One-off history scan"): set `AFTER` (e.g. `2025/01/01`) and `LIMIT`, then click **Execute workflow** on the *Run history scan* trigger. It reads `in:inbox -from:me` (skipping Promotions/Social/Updates/Forums), saves each thread as `history`, and can be re-run safely (duplicates are ignored). Start with a small `LIMIT` (e.g. 50) to check it works, then raise it. It does not need the workflow to be active.
 
+### 3c. Catch up emails that were skipped
+Customer emails that arrived before this workflow could see them (for example a reply with a different subject, sent earlier) never pass through the Gmail trigger. In the workflow's bottom row, open **Catch-up settings** (`DAYS`, `LIMIT`) and click **Execute workflow** on *Run catch-up*. It reads the last `DAYS` days of the inbox and sends them through the normal inbound path (same filter, duplicates ignored, new ones get an AI draft). It can be re-run safely. If an email was already swallowed by a History scan, open that card under History and tap **Bring to Inbound**.
+
 ### 4. Deploy the app (Railway)
 New service from this repo. Variables: `N8N_URL=https://<your-n8n-host>` (no trailing slash, no `/webhook`) and `N8N_WEBHOOK_PATH=<the random path you set in the n8n App API node>`. Railway runs `node server.js`; health check is `/health`.
 

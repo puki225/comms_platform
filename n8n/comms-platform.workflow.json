@@ -2013,6 +2013,74 @@
         }
       },
       "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "content": "## 5. Catch up recent emails (run manually)\nFor customer emails that already arrived but were skipped (e.g. a reply with a different subject): click \"Execute workflow\" on this trigger. It reads the last N days of your inbox and feeds it through the normal path above (same filter: only the shop form, known threads and known customers; already stored messages are ignored). New ones get an AI draft like any inbound email.",
+        "width": 1560,
+        "height": 100,
+        "color": 3
+      },
+      "id": "00000000-0000-4000-8000-000000000101",
+      "name": "Note 101",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        3500
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "00000000-0000-4000-8000-000000000102",
+      "name": "Run catch-up",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        3700
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ---- EDIT ME ----\nconst DAYS = 7;      // how far back to read the inbox\nconst LIMIT = 200;   // max emails to read\n// -----------------\nreturn [{ json: { query: 'in:inbox -from:me -category:promotions -category:social -category:updates -category:forums newer_than:' + DAYS + 'd', limit: LIMIT } }];"
+      },
+      "id": "00000000-0000-4000-8000-000000000103",
+      "name": "Catch-up settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        3700
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": "={{ $json.limit }}",
+        "simple": false,
+        "filters": {
+          "q": "={{ $json.query }}"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000104",
+      "name": "Gmail: read recent emails",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        480,
+        3700
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "",
+          "name": "Gmail account"
+        }
+      }
     }
   ],
   "connections": {
@@ -2775,6 +2843,39 @@
         [
           {
             "node": "Save to history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run catch-up": {
+      "main": [
+        [
+          {
+            "node": "Catch-up settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Catch-up settings": {
+      "main": [
+        [
+          {
+            "node": "Gmail: read recent emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail: read recent emails": {
+      "main": [
+        [
+          {
+            "node": "Parse email",
             "type": "main",
             "index": 0
           }

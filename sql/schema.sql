@@ -103,3 +103,30 @@ alias AS (
   RETURNING 1
 )
 DELETE FROM comms_conversations WHERE id IN (SELECT id FROM empty) AND (SELECT count(*) FROM alias) >= 0;
+
+-- ---- Repair: empty tickets in any stage, and Shopify contact-form messages stored with their boilerplate ----
+-- 1) Point the threads of message-less tickets at the same customer's ticket that has messages, then delete the shells.
+WITH empty AS (
+  SELECT c.id, c.gmail_thread_id, lower(btrim(c.customer_email)) AS em FROM comms_conversations c
+  WHERE NOT EXISTS (SELECT 1 FROM comms_messages m WHERE m.conversation_id = c.id)
+),
+target AS (
+  SELECT e.id AS empty_id, e.gmail_thread_id, k.id AS keep_id FROM empty e
+  JOIN LATERAL (SELECT k.id FROM comms_conversations k
+                WHERE k.id NOT IN (SELECT id FROM empty) AND k.status <> 'history'
+                  AND replace(regexp_replace(lower(btrim(k.customer_email)), 'googlemail\.com$', 'gmail.com'), '.', '') = replace(regexp_replace(e.em, 'googlemail\.com$', 'gmail.com'), '.', '')
+                ORDER BY k.last_message_at DESC LIMIT 1) k ON true
+),
+repoint AS (UPDATE comms_thread_aliases a SET conversation_id = t.keep_id FROM target t WHERE a.conversation_id = t.empty_id RETURNING 1),
+alias AS (
+  INSERT INTO comms_thread_aliases (gmail_thread_id, conversation_id)
+  SELECT t.gmail_thread_id, t.keep_id FROM target t WHERE t.gmail_thread_id IS NOT NULL
+  ON CONFLICT (gmail_thread_id) DO UPDATE SET conversation_id = EXCLUDED.conversation_id RETURNING 1
+)
+DELETE FROM comms_conversations WHERE id IN (SELECT id FROM empty) AND (SELECT count(*) FROM repoint) >= 0 AND (SELECT count(*) FROM alias) >= 0;
+
+-- 2) Keep only the customer's own words of stored contact-form messages (the text after "Comment:" / "Body:").
+UPDATE comms_messages
+SET body = btrim(substring(body from '(?:^|\n)[ \t]*(?:Comment|Comments|Body|Message):[ \t]*\n?([\s\S]*)$'))
+WHERE direction = 'in' AND body LIKE 'You received a new message%'
+  AND body ~ '\n[ \t]*(Comment|Comments|Body|Message):';

@@ -43,7 +43,6 @@ Shopify admin → Settings → Notifications → Sender email / customer email f
 1. Workflows → **Import from File** → `n8n/comms-platform.workflow.json`
 2. Create these credentials and select them on the nodes that show a warning:
    - **Gmail OAuth2** (nodes: `Gmail inbound`, the history scan, and `Send email`, which replies from the same Gmail in the customer's thread)
-   - **Header Auth** named "Amazon proxy key" (node `Ask Amazon (via proxy)`): header name `x-api-key`, value = the `PROXY_API_KEY` of your amazon-spapi-proxy service
    - **Postgres** pointing at the comms DB (every `Postgres` node except the finance ones; name it "Postgres Comm")
    - **Postgres** pointing at the finance DB (`Lookup order`, `Lookup order (redraft)` and `Live order details`; name it "Finance Postgres")
    - **OpenAI API** (the two `OpenAI model` nodes under each `AI draft` agent). Needs an OpenAI API key with billing enabled.
@@ -70,6 +69,7 @@ Open the Railway URL in **Safari → Share → Add to Home Screen**. There is no
 Replies are sent by the Gmail node `Send email` from the Gmail account you connect, inside the customer's Gmail thread. A customer's answer to a Shopify contact-form mail may arrive as a new thread; the board attaches it to their open "Order ID" conversation by email address.
 
 ### Stage machine and Amazon confirmation
+No new credential: the `Ask Amazon (via proxy)` node sends the same `x-api-key` header your other workflows use for the proxy. Replace `PASTE_YOUR_PROXY_API_KEY` in that node (or switch it to whatever auth you already use).
 Every stage change goes through one function (the `stage.js` block at the top of `Build prompt`, `Stage check (send)`, `Stage check (close)` and `Judge Amazon response`). Anything not listed there is refused (HTTP 409 and the app shows the reason), and every move is written to `comms_stage_log` and the ticket's `status` column that the board reads.
 - **Inbound → Order ID:** only by sending the clarification email.
 - **→ Processing:** the AI found the order. Refund / replacement / return emails can only be sent from Processing and keep the ticket there.

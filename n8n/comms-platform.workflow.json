@@ -1493,8 +1493,15 @@
       "parameters": {
         "method": "GET",
         "url": "={{ $json.url }}",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "PASTE_YOUR_PROXY_API_KEY"
+            }
+          ]
+        },
         "options": {
           "timeout": 30000,
           "response": {
@@ -1513,12 +1520,6 @@
         720,
         2340
       ],
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "",
-          "name": "Amazon proxy key"
-        }
-      },
       "onError": "continueRegularOutput",
       "retryOnFail": true,
       "maxTries": 2,

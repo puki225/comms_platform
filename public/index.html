@@ -197,7 +197,7 @@ function historyCol(el) {
   for (const c of S.hist.items) {
     el.append(h('button', { class: 'card s-history', onclick: () => openConv(c.id) },
       h('div', { class: 'top' }, h('span', { class: 'name' }, c.customer_name || c.customer_email), h('span', { class: 'time' }, new Date(c.last_message_at).toLocaleDateString([], { day: 'numeric', month: 'short', year: '2-digit' }))),
-      h('div', { class: 'subj' }, c.subject || ''), c.snippet ? h('div', { class: 'snip' }, c.snippet) : null));
+      c.snippet ? h('div', { class: 'snip' }, c.snippet) : null));
   }
   if (S.hist.items.length < S.hist.total) el.append(h('button', { class: 'btn more', onclick: () => loadHistory(false) }, 'Load more'));
 }
@@ -225,7 +225,6 @@ function renderBoard() {
     for (const c of items) {
       el.append(h('button', { class: 'card s-' + c.status, onclick: () => openConv(c.id) },
         h('div', { class: 'top' }, h('span', { class: 'name' }, c.customer_name || c.customer_email), h('span', { class: 'time' }, ago(c.last_message_at))),
-        h('div', { class: 'subj' }, c.subject || ''),
         c.snippet ? h('div', { class: 'snip' }, c.snippet) : null,
         h('div', { class: 'badges' }, badgesFor(c).map(([t, k]) => h('span', { class: 'badge ' + k }, t)))));
     }

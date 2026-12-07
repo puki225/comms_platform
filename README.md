@@ -44,8 +44,8 @@ Shopify admin → Settings → Notifications → Sender email / customer email f
 2. Create 3 credentials and select them on the nodes that show a warning:
    - **Gmail OAuth2** (nodes: `Gmail inbound` and the history scan; it only *reads*)
    - **SMTP** for your official Zoho address, named "Zoho SMTP" (node `Send email`): host `smtp.zoho.com` (`smtp.zoho.eu` / `.in` / `.com.au` depending on your Zoho region), port `465`, SSL on, user = your full Zoho address, password = a Zoho **app-specific password** (Zoho → Security → App passwords)
-   - **Postgres** pointing at the comms DB (every `Postgres` node except `Lookup order`; name it "Railway Postgres")
-   - **Postgres** pointing at the finance DB (the two `Lookup order` nodes; name it "Finance Postgres")
+   - **Postgres** pointing at the comms DB (every `Postgres` node except the finance ones; name it "Railway Postgres")
+   - **Postgres** pointing at the finance DB (`Lookup order`, `Lookup order (redraft)` and `Live order details`; name it "Finance Postgres")
    - **OpenAI API** (the two `OpenAI model` nodes under each `AI draft` agent). Needs an OpenAI API key with billing enabled.
 3. Open the **App API** webhook node and change its **Path** from `comms-api` to a long random string (e.g. `comms-8f3k2p9x7q1m4z6w`). That path is the only secret: keep it private and set the same value as `N8N_WEBHOOK_PATH` on the Railway app service.
 4. Optional: in the two `Build prompt` nodes edit `BRAND` and `POLICY` (your rules for when to replace / refund / return). Keep both copies in sync.
@@ -69,24 +69,12 @@ Open the Railway URL in **Safari → Share → Add to Home Screen**. There is no
 ### Sending from Zoho
 Replies go out from your official Zoho address, with `Reply-To` set to your Gmail. Edit the two constants in the `Mail settings (EDIT ME)` node: `FROM` (your Zoho address or an alias on that account) and `REPLY_TO` (the Gmail that receives Shopify's forwards). A customer's answer lands in Gmail as a new thread; the board attaches it to their open "Order ID" conversation by email address.
 
-### Returning customers keep their order
-Re-run `sql/schema.sql` once: it adds a small Postgres trigger so a new ticket from an email address that already has a matched order starts with that order, and the AI proposes a reply straight away instead of asking for the order ID again. When tickets are merged, the matched order is kept too.
-
-### One ticket per customer (handled by the Railway app + Postgres, not n8n)
-The app's server joins tickets itself, straight in the comms database, so changing it never needs a workflow re-import:
-- **Automatic:** every time the board loads, all tickets (Inbound, Order ID and Done) from the same email address are folded into the most recently active one; if any of them was still open the merged ticket is open. History and mail from `@shopify.com` are left alone.
-- **Different spelling of the same mailbox** (capitals, spaces, `+tags`, dots in Gmail, `googlemail.com`) counts as the same email.
-- **Different email, same person:** open a ticket → **Merge with another ticket…**, tick the tickets to fold in (same-email and same-name ones are listed first) → **Merge**.
-- **Manual:** open a ticket; if the same email has other tickets a box shows "N other tickets from this email" and **Merge into this ticket** folds them all in (Done ones too). Tap **Match** afterwards to refresh the AI draft.
-
-This needs a Railway variable on the app service: `DATABASE_URL` = the connection string of the **comms** Postgres (the one with `comms_conversations`; on Railway use a reference variable, e.g. `${{Postgres.DATABASE_URL}}`). If the password contains special characters (`@ # / ?`) and `/health` shows a host error such as `ENOTFOUND`, use instead the five variables `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` (reference variables like `${{Postgres.PGHOST}}`). Without any of these everything else still works and the merge box simply does not appear.
-
-### Order details in the app (read-only finance database)
-The order panel lists every item of the order: title, ASIN, SKU, quantity, unit price and line total, plus order total, purchase date, status and refunds. Shopify SKUs are mapped to ASINs through `sku_parameters`. The app reads this live from your finance Postgres with **SELECT only** (the connection is opened read-only). Set on the app service in Railway: `FINANCE_DATABASE_URL` (a read-only user's connection string), or the five `FINANCE_PGHOST`, `FINANCE_PGPORT`, `FINANCE_PGUSER`, `FINANCE_PGPASSWORD`, `FINANCE_PGDATABASE`. Without them the panel shows what n8n saved on the ticket (ASIN included for Amazon orders). `/health` reports `finance_ok`.
-
-### Columns: Inbound → Order ID → Processing → Done
-- **Inbound:** new emails that don't have a matched order yet (draft asks for the order ID).
-- **Order ID:** you've sent the "what's your order ID?" email and are waiting.
-- **Processing:** the order is matched. Reply with a replacement / refund / return (the email is sent and the ticket **stays here**) and do the refund or replacement yourself. There is deliberately **no manual "mark processed"**: a ticket only leaves Processing when the Amazon data confirms it (that sync is not built yet), so nothing is marked done by guesswork.
-- **Done:** closed without replying (and, once the sync exists, confirmed refunds / replacements).
-This flow lives in Postgres (a trigger in `sql/schema.sql`) and the app server (the board), so it needs **no n8n re-import**. Re-run `sql/schema.sql` once: it adds the new status, the trigger, and moves tickets that already have a matched-order draft from Inbound to Processing. A new email on a Done ticket reopens it (to Processing if the order is known).
+### How it works now (everything is in the n8n workflow)
+The app server is only a proxy to n8n; there is no database access in it. All behaviour is in the workflow so you keep control:
+- **Columns:** Inbound (no order matched yet) → Order ID (you asked for it, waiting) → **Processing** (order matched; after you send a replacement / refund / return reply it **stays here**) → Done (only "Close without replying" today; a ticket will move to Done from Amazon-confirmed refunds / replacements once that sync exists, there is deliberately no manual "mark processed"). Edit it in `Build prompt` (status after a draft), `Mark sent` (status after sending) and `Mark done`.
+- **One ticket per customer:** the `Merge same-email tickets` node runs on every board load and folds all tickets of the same mailbox (capitals, spaces, `+tags`, Gmail dots ignored; Done ones included; History and `@shopify.com` senders excluded) into the most recent one, keeping the matched order. For different emails use **Merge with another ticket…** in the app (`Merge: pick tickets` / `move messages` / `delete folded`).
+- **Returning customers:** `Lookup thread` reuses the order matched on the customer's earlier ticket, so the AI proposes a reply straight away.
+- **Order panel:** `Live order details` reads title, ASIN, SKU, quantity, price, total and purchase date live from the finance database (SELECT only). Shopify SKUs map to ASINs via `sku_parameters`.
+- **Credentials:** "Railway Postgres" (comms DB) on every Postgres node except `Lookup order`, `Lookup order (redraft)` and `Live order details`, which use "Finance Postgres" (use a read-only database user).
+- **Railway app variables:** only `N8N_URL` and `N8N_WEBHOOK_PATH`. Remove `DATABASE_URL` / `PG*` / `FINANCE_*` if you added them.
+- Re-running `sql/schema.sql` also removes the database triggers an earlier version installed.

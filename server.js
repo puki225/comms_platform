@@ -29,19 +29,27 @@ function getPool() {
   return pool;
 }
 const SHOPIFY_SENDER = '%@shopify.com';
+// Same mailbox even if written differently: case, spaces, <angle brackets>, +tags, and dots/googlemail for Gmail.
+const NORM = (col) => `(CASE
+  WHEN lower(btrim(${col}, ' <>"')) ~ '@(gmail|googlemail)\\.com$'
+    THEN replace(regexp_replace(lower(btrim(${col}, ' <>"')), '(\\+[^@]*)?@.*$', ''), '.', '') || '@gmail.com'
+  ELSE regexp_replace(lower(btrim(${col}, ' <>"')), '\\+[^@]*@', '@') END)`;
 
 // Fold the other tickets of the same customer email into `targetId`. History is never touched.
 // includeDone=false (automatic mode) only folds open tickets (Inbound / Order ID).
-async function mergeInto(db, targetId, includeDone) {
+async function mergeInto(db, targetId, includeDone, withIds) {
   const c = await db.connect();
   try {
     await c.query('BEGIN');
-    const t = (await c.query('SELECT id, lower(trim(customer_email)) AS em, status FROM comms_conversations WHERE id = $1 FOR UPDATE', [targetId])).rows[0];
+    const t = (await c.query(`SELECT id, ${NORM('customer_email')} AS em, status FROM comms_conversations WHERE id = $1 FOR UPDATE`, [targetId])).rows[0];
     if (!t) { await c.query('ROLLBACK'); return { id: targetId, merged: 0, messages: 0 }; }
-    const others = (await c.query(
-      `SELECT id, status FROM comms_conversations
-       WHERE id <> $1 AND lower(trim(customer_email)) = $2 AND status <> 'history' AND ($3 OR status <> 'done') FOR UPDATE`,
-      [t.id, t.em, includeDone])).rows;
+    // withIds: tickets picked by hand (any email); otherwise every ticket of the same mailbox
+    const others = (withIds && withIds.length
+      ? await c.query(`SELECT id, status FROM comms_conversations WHERE id = ANY($1::int[]) AND id <> $2 AND status <> 'history' FOR UPDATE`, [withIds, t.id])
+      : await c.query(
+        `SELECT id, status FROM comms_conversations
+         WHERE id <> $1 AND ${NORM('customer_email')} = $2 AND status <> 'history' AND ($3 OR status <> 'done') FOR UPDATE`,
+        [t.id, t.em, includeDone])).rows;
     if (!others.length) { await c.query('ROLLBACK'); return { id: t.id, merged: 0, messages: 0 }; }
     const ids = others.map((o) => o.id);
     const moved = await c.query('UPDATE comms_messages SET conversation_id = $1 WHERE conversation_id = ANY($2::int[])', [t.id, ids]);
@@ -70,8 +78,20 @@ async function mergeInto(db, targetId, includeDone) {
 async function relatedCount(db, id) {
   const r = await db.query(
     `SELECT count(*)::int AS n FROM comms_conversations o, comms_conversations c
-     WHERE c.id = $1 AND o.id <> c.id AND o.status <> 'history' AND lower(trim(o.customer_email)) = lower(trim(c.customer_email))`, [id]);
+     WHERE c.id = $1 AND o.id <> c.id AND o.status <> 'history' AND ${NORM('o.customer_email')} = ${NORM('c.customer_email')}`, [id]);
   return r.rows[0].n;
+}
+
+// Tickets you could merge into `id`: same mailbox first, then same name, then the most recent.
+async function candidates(db, id) {
+  const r = await db.query(
+    `SELECT o.id, o.customer_name, o.customer_email, o.subject, o.status, o.last_message_at,
+            (${NORM('o.customer_email')} = ${NORM('c.customer_email')}) AS same_email,
+            (lower(btrim(o.customer_name)) = lower(btrim(c.customer_name))) AS same_name
+     FROM comms_conversations o, comms_conversations c
+     WHERE c.id = $1 AND o.id <> c.id AND o.status <> 'history'
+     ORDER BY same_email DESC, same_name DESC, o.last_message_at DESC LIMIT 25`, [id]);
+  return r.rows;
 }
 
 // Automatic: one ticket per customer email, Done ones included (the most recently active one survives;
@@ -81,7 +101,7 @@ async function consolidate(db) {
     `SELECT (array_agg(id ORDER BY last_message_at DESC, id DESC))[1] AS keep
      FROM comms_conversations
      WHERE status <> 'history' AND customer_email NOT ILIKE $1
-     GROUP BY lower(trim(customer_email)) HAVING count(*) > 1`, [SHOPIFY_SENDER])).rows;
+     GROUP BY ${NORM('customer_email')} HAVING count(*) > 1`, [SHOPIFY_SENDER])).rows;
   let merged = 0;
   for (const g of groups) merged += (await mergeInto(db, g.keep, true)).merged;
   return merged;
@@ -95,7 +115,7 @@ app.get('/health', async (_req, res) => {
   if (db) {
     try {
       const r = await db.query(`SELECT count(*)::int AS tickets,
-        (SELECT count(*)::int FROM (SELECT 1 FROM comms_conversations WHERE status <> 'history' GROUP BY lower(trim(customer_email)) HAVING count(*) > 1) d) AS duplicate_customers
+        (SELECT count(*)::int FROM (SELECT 1 FROM comms_conversations WHERE status <> 'history' GROUP BY ${NORM('customer_email')} HAVING count(*) > 1) d) AS duplicate_customers
         FROM comms_conversations`);
       Object.assign(out, { comms_tables: true }, r.rows[0]);
     } catch (e) { Object.assign(out, { comms_tables: false, db_error: String(e.message || e) }); }
@@ -115,13 +135,15 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
   const body = req.body || {};
   try {
     // ---- answered here (database only) ----
-    if (body.action === 'related' || body.action === 'merge') {
+    if (body.action === 'related' || body.action === 'merge' || body.action === 'candidates') {
       const db = getPool();
       if (!db) return res.status(501).json({ error: 'DATABASE_URL (or PGHOST/PGUSER/PGPASSWORD/PGDATABASE) is not set on this service' });
       const id = parseInt(body.id, 10);
       if (!Number.isInteger(id)) return res.status(400).json({ error: 'id required' });
       if (body.action === 'related') return res.json({ related: await relatedCount(db, id) });
-      return res.json(await mergeInto(db, id, true));
+      if (body.action === 'candidates') return res.json({ tickets: await candidates(db, id) });
+      const picked = Array.isArray(body.with) ? body.with.map((x) => parseInt(x, 10)).filter(Number.isInteger) : null;
+      return res.json(await mergeInto(db, id, true, picked));
     }
     // ---- everything else goes to n8n ----
     if (body.action === 'board' && getPool()) { try { res.set('x-merged', String(await consolidate(getPool()))); } catch (e) { console.error('consolidate failed', e.message); res.set('x-merge-error', String(e.message).slice(0, 120)); } }
@@ -136,4 +158,4 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
 
 app.use(express.static(path.join(__dirname, 'public')));
 if (require.main === module) app.listen(PORT, '0.0.0.0', () => console.log(`Comms app on :${PORT} -> ${N8N_URL}/webhook/<path> | db ${DB_CONFIGURED() ? 'on' : 'off'}`));
-module.exports = { app, mergeInto, relatedCount, consolidate };
+module.exports = { app, mergeInto, relatedCount, consolidate, candidates };

@@ -161,7 +161,7 @@
       ],
       "credentials": {
         "postgres": {
-          "id": "",
+          "id": "NBoxOKTGmqO61ZHl",
           "name": "Finance Postgres"
         }
       },
@@ -843,7 +843,7 @@
       ],
       "credentials": {
         "postgres": {
-          "id": "",
+          "id": "NBoxOKTGmqO61ZHl",
           "name": "Finance Postgres"
         }
       },
@@ -1253,7 +1253,7 @@
       ],
       "credentials": {
         "postgres": {
-          "id": "",
+          "id": "NBoxOKTGmqO61ZHl",
           "name": "Finance Postgres"
         }
       },

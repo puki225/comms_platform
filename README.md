@@ -87,6 +87,6 @@ The order panel lists every item of the order: title, ASIN, SKU, quantity, unit 
 ### Columns: Inbound → Order ID → Processing → Done
 - **Inbound:** new emails that don't have a matched order yet (draft asks for the order ID).
 - **Order ID:** you've sent the "what's your order ID?" email and are waiting.
-- **Processing:** the order is matched. Reply with a replacement / refund / return (the email is sent and the ticket **stays here**), do the refund or replacement yourself, then tap **Mark processed → Done**.
-- **Done:** processed, or closed without replying.
-This flow lives in Postgres (a trigger in `sql/schema.sql`) and the app server (the board and "Mark processed"), so it needs **no n8n re-import**. Re-run `sql/schema.sql` once: it adds the new status, the trigger, and moves tickets that already have a matched-order draft from Inbound to Processing. A new email on a Done ticket reopens it (to Processing if the order is known).
+- **Processing:** the order is matched. Reply with a replacement / refund / return (the email is sent and the ticket **stays here**) and do the refund or replacement yourself. There is deliberately **no manual "mark processed"**: a ticket only leaves Processing when the Amazon data confirms it (that sync is not built yet), so nothing is marked done by guesswork.
+- **Done:** closed without replying (and, once the sync exists, confirmed refunds / replacements).
+This flow lives in Postgres (a trigger in `sql/schema.sql`) and the app server (the board), so it needs **no n8n re-import**. Re-run `sql/schema.sql` once: it adds the new status, the trigger, and moves tickets that already have a matched-order draft from Inbound to Processing. A new email on a Done ticket reopens it (to Processing if the order is known).

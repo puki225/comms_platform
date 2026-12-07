@@ -313,8 +313,7 @@ function renderSheet() {
     foot.append(h('button', { class: 'btn primary', id: 'activate', onclick: () => activate(oi.value) }, 'Bring to Inbound'));
   } else if (!done) {
     if (c.status === 'processing') body.append(h('div', { class: 'box' }, h('h3', {}, ACTIONS[c.final_action] ? 'Reply sent · ' + ACTIONS[c.final_action] : 'Order matched · processing'),
-      h('p', { class: 'reasoning' }, ACTIONS[c.final_action] ? 'Now do the ' + ACTIONS[c.final_action].toLowerCase() + ' in Shopify / Amazon, then mark it processed.' : 'Reply to the customer below. Once the refund / replacement / return is done, mark it processed.'),
-      h('button', { class: 'btn primary', id: 'processed', disabled: S.busy, onclick: markProcessed }, 'Mark processed → Done')));
+      h('p', { class: 'reasoning' }, ACTIONS[c.final_action] ? 'Do the ' + ACTIONS[c.final_action].toLowerCase() + ' in Shopify / Amazon. This ticket stays in Processing until it is confirmed from the Amazon data.' : 'Reply to the customer below. After you send an option it stays in Processing until the refund / replacement / return is confirmed from the Amazon data.')));
     const oi = h('input', { id: 'order-input', placeholder: 'Amazon 123-1234567-1234567 or Shopify #1234', value: c.order_id || '', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
     const matcher = h('div', { class: 'box' }, h('h3', {}, c.order_json ? 'Wrong order?' : 'No order matched, enter it here'),
       h('div', { class: 'inline' }, oi, h('button', { class: 'btn', disabled: S.busy, onclick: () => redraft(oi.value) }, 'Match')));
@@ -408,11 +407,6 @@ async function redraft(orderId) {
     const c = S.detail.conversation; S.choice = c.drafts ? (c.recommended_action && c.drafts[c.recommended_action] !== undefined ? c.recommended_action : Object.keys(c.drafts)[0]) : null;
     renderSheet();
   } catch (e) { S.busy = false; renderSheet(); toast('Redraft failed: ' + e.message, 5000); }
-}
-async function markProcessed() {
-  const b = $('processed'); if (b) { b.disabled = true; b.replaceChildren(h('span', { class: 'spin' }), 'Saving…'); }
-  try { await api('processed', { id: S.open }); toast('Processed ✓ · moved to Done'); closeSheet(); }
-  catch (e) { if (b) { b.disabled = false; b.textContent = 'Mark processed → Done'; } toast('Failed: ' + e.message, 5000); }
 }
 async function closeNoReply() {
   if (!confirm('Move to Done without replying?')) return;

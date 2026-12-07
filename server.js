@@ -129,7 +129,8 @@ async function mergeInto(db, targetId, includeDone, withIds) {
   finally { c.release(); }
 }
 
-// Processing -> Done once the refund / replacement / return has actually been carried out.
+// Processing -> Done once the refund / replacement / return has been CONFIRMED (not exposed over HTTP: it is for
+// the future Amazon-confirmation sync, never a manual button).
 async function markProcessed(db, id) {
   const c = await db.connect();
   try {
@@ -233,13 +234,6 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
       if (body.action === 'candidates') return res.json({ tickets: await candidates(db, id) });
       const picked = Array.isArray(body.with) ? body.with.map((x) => parseInt(x, 10)).filter(Number.isInteger) : null;
       return res.json(await mergeInto(db, id, true, picked));
-    }
-    if (body.action === 'processed') {
-      const db = getPool();
-      if (!db) return res.status(501).json({ error: 'DATABASE_URL (or PGHOST/PGUSER/PGPASSWORD/PGDATABASE) is not set on this service' });
-      const id = parseInt(body.id, 10);
-      if (!Number.isInteger(id)) return res.status(400).json({ error: 'id required' });
-      return res.json(await markProcessed(db, id));
     }
     if (body.action === 'order') {
       const db = getPool(), fin = getFinPool();

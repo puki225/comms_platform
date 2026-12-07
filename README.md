@@ -78,3 +78,6 @@ The app server is only a proxy to n8n; there is no database access in it. All be
 - **Credentials:** "Railway Postgres" (comms DB) on every Postgres node except `Lookup order`, `Lookup order (redraft)` and `Live order details`, which use "Finance Postgres" (use a read-only database user).
 - **Railway app variables:** only `N8N_URL` and `N8N_WEBHOOK_PATH`. Remove `DATABASE_URL` / `PG*` / `FINANCE_*` if you added them.
 - Re-running `sql/schema.sql` also removes the database triggers an earlier version installed.
+
+### Preset the Postgres credentials (no clicking each node)
+n8n picks a Postgres credential by itself when the JSON has no credential ID, so nodes can end up on the wrong one. Fix: copy each credential's ID from its address in n8n (`…/credentials/<ID>`) and put it in the workflow JSON: every node with `"name": "Railway Postgres"` gets the comms ID, the three with `"name": "Finance Postgres"` (`Lookup order`, `Lookup order (redraft)`, `Live order details`) get the finance ID. The paste page does this for you: enter both IDs at its top and use the workflow's **Copy** button.

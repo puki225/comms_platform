@@ -37,7 +37,7 @@ Run `sql/schema.sql` in the Postgres Comm that should hold the board (re-running
 Run `sql/cleanup-noise.sql` (step 1 shows counts, step 2 deletes everything that isn't a "New customer message" thread).
 
 ### 2. Shopify → Gmail
-Shopify admin → Settings → Notifications → Sender email / customer email forwarding → your Gmail. Only **Shopify contact-form emails** (subject `New customer message on …`, from `mailer@shopify.com`) and **customers' replies** to them (subject `Re: New customer message …`) are picked up; everything else in the inbox is ignored. The customer's name, email and message are read from the form's `Name:` / `Email:` / `Body:` fields. If your Shopify notifications use another language, change the phrase in the `Gmail inbound` filter and in the history `Config` node.
+Shopify admin → Settings → Notifications → Sender email / customer email forwarding → your Gmail. The workflow reads the whole inbox (except Promotions / Social / Updates / Forums) and keeps only: **Shopify contact-form emails** (`mailer@shopify.com`, subject `New customer message on …`), mail in a **thread that already has a ticket**, and mail from **any address that already has a ticket, whatever the subject** (customers often change it, which makes Gmail start a new thread; `googlemail`/`gmail`, dots and `+tags` count as the same mailbox). Everything else is ignored. A reply from an address that never wrote before and is in a new thread is not picked up. The customer's name, email and message are read from the form's `Name:` / `Email:` / `Comment:` / `Body:` fields. If your Shopify notifications use another language, change the phrase in the `Parse email` / history `Config` nodes.
 
 ### 3. n8n
 1. Workflows → **Import from File** → `n8n/comms-platform.workflow.json`

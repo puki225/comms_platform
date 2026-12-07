@@ -114,18 +114,52 @@ async function mergeInto(db, targetId, includeDone, withIds) {
              WHERE id = ANY($2::int[]) AND order_id IS NOT NULL ORDER BY last_message_at DESC LIMIT 1) o
        WHERE c.id = $1 AND c.order_id IS NULL`, [t.id, ids]);
     const reopen = t.status === 'done' && others.some((o) => o.status !== 'done');
+    const reopenTo = others.some((o) => o.status === 'processing') ? 'processing' : others.some((o) => o.status === 'needs_order_id') ? 'needs_order_id' : 'inbound';
     await c.query(
       `UPDATE comms_conversations SET
          last_message_at = GREATEST(last_message_at, COALESCE((SELECT max(sent_at) FROM comms_messages WHERE conversation_id = $1), last_message_at)),
-         status = CASE WHEN $2 THEN 'inbound' ELSE status END,
+         status = CASE WHEN $2 THEN $3 ELSE status END,
          closed_at = CASE WHEN $2 THEN NULL ELSE closed_at END,
          updated_at = now()
-       WHERE id = $1`, [t.id, reopen]);
+       WHERE id = $1`, [t.id, reopen, reopenTo]);
     await c.query('DELETE FROM comms_conversations WHERE id = ANY($1::int[])', [ids]);
     await c.query('COMMIT');
     return { id: t.id, merged: ids.length, messages: moved.rowCount };
   } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; }
   finally { c.release(); }
+}
+
+// Processing -> Done once the refund / replacement / return has actually been carried out.
+async function markProcessed(db, id) {
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query("SET LOCAL comms.processed = 'on'"); // tells the status trigger this 'done' is intended
+    const r = await c.query(
+      `UPDATE comms_conversations SET status = 'done', closed_at = now(), updated_at = now(),
+         draft_kind = NULL, drafts = NULL, recommended_action = NULL, ai_reasoning = NULL
+       WHERE id = $1 AND status <> 'history' RETURNING id, status, final_action`, [id]);
+    await c.query('COMMIT');
+    return r.rows[0] || { id, status: null };
+  } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; }
+  finally { c.release(); }
+}
+
+// The board, straight from Postgres (same shape the n8n "Load board" node returns).
+async function loadBoard(db) {
+  const r = await db.query(
+    `SELECT COALESCE(jsonb_agg(t ORDER BY t.last_message_at DESC), '[]'::jsonb) AS conversations,
+            (SELECT count(*) FROM comms_conversations WHERE status = 'history') AS history_total
+     FROM (
+       SELECT c.id, c.customer_name, c.customer_email, c.subject, c.status, c.draft_kind, c.order_id, c.order_source,
+              c.recommended_action, c.last_message_at, c.closed_at, c.final_action,
+              (SELECT left(m.body, 160) FROM comms_messages m WHERE m.conversation_id = c.id AND m.direction = 'in' ORDER BY m.sent_at DESC, m.id DESC LIMIT 1) AS snippet
+       FROM comms_conversations c
+       WHERE c.status IN ('inbound', 'needs_order_id', 'processing') OR (c.status = 'done' AND c.closed_at > now() - interval '14 days')
+       ORDER BY c.last_message_at DESC
+       LIMIT 300
+     ) t`);
+  return r.rows[0];
 }
 
 // Number of other (non-history) tickets from the same customer email.
@@ -200,6 +234,13 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
       const picked = Array.isArray(body.with) ? body.with.map((x) => parseInt(x, 10)).filter(Number.isInteger) : null;
       return res.json(await mergeInto(db, id, true, picked));
     }
+    if (body.action === 'processed') {
+      const db = getPool();
+      if (!db) return res.status(501).json({ error: 'DATABASE_URL (or PGHOST/PGUSER/PGPASSWORD/PGDATABASE) is not set on this service' });
+      const id = parseInt(body.id, 10);
+      if (!Number.isInteger(id)) return res.status(400).json({ error: 'id required' });
+      return res.json(await markProcessed(db, id));
+    }
     if (body.action === 'order') {
       const db = getPool(), fin = getFinPool();
       if (!db || !fin) return res.json({ found: false, reason: 'finance_db_not_configured' });
@@ -209,7 +250,10 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
       catch (e) { return res.json({ found: false, reason: 'finance_db_error', detail: String(e.message || e).slice(0, 160) }); }
     }
     // ---- everything else goes to n8n ----
-    if (body.action === 'board' && getPool()) { try { res.set('x-merged', String(await consolidate(getPool()))); } catch (e) { console.error('consolidate failed', e.message); res.set('x-merge-error', String(e.message).slice(0, 120)); } }
+    if (body.action === 'board' && getPool()) {
+      try { await consolidate(getPool()); } catch (e) { console.error('consolidate failed', e.message); }
+      try { return res.json(await loadBoard(getPool())); } catch (e) { console.error('board query failed, falling back to n8n', e.message); }
+    }
     let r;
     try { r = await callN8n(body); }
     catch (e) { return res.status(502).json({ error: 'n8n unreachable', detail: String(e.message || e) }); }
@@ -221,4 +265,4 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
 
 app.use(express.static(path.join(__dirname, 'public')));
 if (require.main === module) app.listen(PORT, '0.0.0.0', () => console.log(`Comms app on :${PORT} -> ${N8N_URL}/webhook/<path> | db ${DB_CONFIGURED() ? 'on' : 'off'}`));
-module.exports = { app, mergeInto, relatedCount, consolidate, candidates, orderDetails };
+module.exports = { loadBoard, app, mergeInto, relatedCount, consolidate, candidates, orderDetails, markProcessed };

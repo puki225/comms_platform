@@ -468,7 +468,7 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT COALESCE(jsonb_agg(t ORDER BY t.last_message_at DESC), '[]'::jsonb) AS conversations,\n       (SELECT count(*) FROM comms_conversations WHERE status = 'history') AS history_total\nFROM (\n  SELECT c.id, c.customer_name, c.customer_email, c.subject, c.status, c.draft_kind, c.order_id, c.order_source,\n         c.recommended_action, c.last_message_at, c.closed_at, c.final_action,\n         (SELECT left(m.body, 160) FROM comms_messages m WHERE m.conversation_id = c.id AND m.direction = 'in' ORDER BY m.sent_at DESC, m.id DESC LIMIT 1) AS snippet\n  FROM comms_conversations c\n  WHERE c.status IN ('inbound', 'needs_order_id') OR (c.status = 'done' AND c.closed_at > now() - interval '14 days')\n  ORDER BY c.last_message_at DESC\n  LIMIT 300\n) t;",
+        "query": "SELECT COALESCE(jsonb_agg(t ORDER BY t.last_message_at DESC), '[]'::jsonb) AS conversations,\n       (SELECT count(*) FROM comms_conversations WHERE status = 'history') AS history_total\nFROM (\n  SELECT c.id, c.customer_name, c.customer_email, c.subject, c.status, c.draft_kind, c.order_id, c.order_source,\n         c.recommended_action, c.last_message_at, c.closed_at, c.final_action,\n         (SELECT left(m.body, 160) FROM comms_messages m WHERE m.conversation_id = c.id AND m.direction = 'in' ORDER BY m.sent_at DESC, m.id DESC LIMIT 1) AS snippet\n  FROM comms_conversations c\n  WHERE c.status IN ('inbound', 'needs_order_id', 'processing') OR (c.status = 'done' AND c.closed_at > now() - interval '14 days')\n  ORDER BY c.last_message_at DESC\n  LIMIT 300\n) t;",
         "options": {}
       },
       "id": "00000000-0000-4000-8000-000000000023",

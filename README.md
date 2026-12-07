@@ -83,3 +83,10 @@ This needs a Railway variable on the app service: `DATABASE_URL` = the connectio
 
 ### Order details in the app (read-only finance database)
 The order panel lists every item of the order: title, ASIN, SKU, quantity, unit price and line total, plus order total, purchase date, status and refunds. Shopify SKUs are mapped to ASINs through `sku_parameters`. The app reads this live from your finance Postgres with **SELECT only** (the connection is opened read-only). Set on the app service in Railway: `FINANCE_DATABASE_URL` (a read-only user's connection string), or the five `FINANCE_PGHOST`, `FINANCE_PGPORT`, `FINANCE_PGUSER`, `FINANCE_PGPASSWORD`, `FINANCE_PGDATABASE`. Without them the panel shows what n8n saved on the ticket (ASIN included for Amazon orders). `/health` reports `finance_ok`.
+
+### Columns: Inbound → Order ID → Processing → Done
+- **Inbound:** new emails that don't have a matched order yet (draft asks for the order ID).
+- **Order ID:** you've sent the "what's your order ID?" email and are waiting.
+- **Processing:** the order is matched. Reply with a replacement / refund / return (the email is sent and the ticket **stays here**), do the refund or replacement yourself, then tap **Mark processed → Done**.
+- **Done:** processed, or closed without replying.
+This flow lives in Postgres (a trigger in `sql/schema.sql`) and the app server (the board and "Mark processed"), so it needs **no n8n re-import**. Re-run `sql/schema.sql` once: it adds the new status, the trigger, and moves tickets that already have a matched-order draft from Inbound to Processing. A new email on a Done ticket reopens it (to Processing if the order is known).

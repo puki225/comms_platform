@@ -79,3 +79,27 @@ WITH moved AS (
 )
 INSERT INTO comms_stage_log (conversation_id, from_status, to_status, event, detail)
 SELECT id, 'done', 'processing', 'migration', 'Done without Amazon confirmation' FROM moved;
+
+-- ---- Merged tickets remember their Gmail threads (fixes empty tickets after a history re-scan) ----
+CREATE TABLE IF NOT EXISTS comms_thread_aliases (
+  gmail_thread_id TEXT PRIMARY KEY,
+  conversation_id INTEGER NOT NULL REFERENCES comms_conversations(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_comms_alias_conv ON comms_thread_aliases (conversation_id);
+
+-- Clean-up: a history re-scan after a merge created tickets with no messages. Point their threads at the customer's
+-- current ticket (so nothing is recreated), then delete the empty shells. Nothing is lost: the messages live in the merged ticket.
+WITH empty AS (
+  SELECT c.id, c.gmail_thread_id, lower(btrim(c.customer_email)) AS em FROM comms_conversations c
+  WHERE c.status = 'history' AND NOT EXISTS (SELECT 1 FROM comms_messages m WHERE m.conversation_id = c.id)
+),
+alias AS (
+  INSERT INTO comms_thread_aliases (gmail_thread_id, conversation_id)
+  SELECT e.gmail_thread_id, k.id FROM empty e
+  JOIN LATERAL (SELECT id FROM comms_conversations k WHERE k.status <> 'history' AND lower(btrim(k.customer_email)) = e.em
+                ORDER BY k.last_message_at DESC LIMIT 1) k ON true
+  WHERE e.gmail_thread_id IS NOT NULL
+  ON CONFLICT (gmail_thread_id) DO NOTHING
+  RETURNING 1
+)
+DELETE FROM comms_conversations WHERE id IN (SELECT id FROM empty) AND (SELECT count(*) FROM alias) >= 0;

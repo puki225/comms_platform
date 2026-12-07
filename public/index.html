@@ -239,7 +239,7 @@ function renderBoard() {
 
 /* ---------- detail ---------- */
 async function openConv(id) {
-  S.open = id; S.detail = null; S.edits = {}; S.armed = false; S.repl = false; S.addr = null;
+  S.open = id; S.detail = null; S.edits = {}; S.armed = false; S.repl = false; S.addr = null; S.addrFromOrder = false;
   $('sheet').classList.add('on'); renderSheet();
   try {
     S.detail = (await api('get', { id })).result; S.related = 0; S.order = null;
@@ -312,9 +312,9 @@ function actionBox(c) {
   if (!c.order_id) { box.append(h('p', { class: 'reasoning' }, 'Enter the order ID below first.')); return box; }
   box.append(h('div', { class: 'inline' },
     h('button', { class: 'btn', style: 'flex:1', disabled: S.busy, onclick: () => startAction('refund') }, 'Start refund'),
-    h('button', { class: 'btn', style: 'flex:1', disabled: S.busy, onclick: () => { S.repl = !S.repl; S.addr = S.addr || { name: c.customer_name || '', country: 'GB' }; renderSheet(); } }, 'MCF replacement')));
+    h('button', { class: 'btn', style: 'flex:1', disabled: S.busy, onclick: () => { S.repl = !S.repl; const st = S.order && S.orderFor === c.id && S.order.ship_to; if (!S.addr || (st && !S.addrFromOrder)) { S.addr = st ? { ...st } : { name: c.customer_name || '', country: 'GB' }; S.addrFromOrder = !!st; } renderSheet(); } }, 'MCF replacement')));
   if (S.repl) {
-    box.append(h('p', { class: 'reasoning' }, 'Ship-to address (from the customer\'s email). All items of the order are sent via Amazon MCF.'));
+    box.append(h('p', { class: 'reasoning' }, (S.addrFromOrder ? 'Ship-to address taken from the Shopify order: check it. ' : 'No address on this order: copy it from the customer\'s email. ') + 'All items of the order are sent via Amazon MCF.'));
     for (const [k, label] of ADDR_FIELDS) box.append(h('div', { class: 'inline' }, h('input', { placeholder: label, value: S.addr[k] || '', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', oninput: (e) => { S.addr[k] = e.target.value; } })));
     box.append(h('div', { class: 'inline' }, h('button', { class: 'btn primary', disabled: S.busy, onclick: () => startAction('replacement') }, 'Create replacement order')));
   }

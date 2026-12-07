@@ -41,9 +41,9 @@ Shopify admin → Settings → Notifications → Sender email / customer email f
 
 ### 3. n8n
 1. Workflows → **Import from File** → `n8n/comms-platform.workflow.json`
-2. Create 3 credentials and select them on the nodes that show a warning:
-   - **Gmail OAuth2** (nodes: `Gmail inbound` and the history scan; it only *reads*)
-   - **SMTP** for your official Zoho address, named "Zoho SMTP" (node `Send email`): host `smtp.zoho.com` (`smtp.zoho.eu` / `.in` / `.com.au` depending on your Zoho region), port `465`, SSL on, user = your full Zoho address, password = a Zoho **app-specific password** (Zoho → Security → App passwords)
+2. Create these credentials and select them on the nodes that show a warning:
+   - **Gmail OAuth2** (nodes: `Gmail inbound`, the history scan, and `Send email`, which replies from the same Gmail in the customer's thread)
+   - **Header Auth** named "Amazon proxy key" (node `Ask Amazon (via proxy)`): header name `x-api-key`, value = the `PROXY_API_KEY` of your amazon-spapi-proxy service
    - **Postgres** pointing at the comms DB (every `Postgres` node except the finance ones; name it "Postgres Comm")
    - **Postgres** pointing at the finance DB (`Lookup order`, `Lookup order (redraft)` and `Live order details`; name it "Finance Postgres")
    - **OpenAI API** (the two `OpenAI model` nodes under each `AI draft` agent). Needs an OpenAI API key with billing enabled.
@@ -66,12 +66,22 @@ Open the Railway URL in **Safari → Share → Add to Home Screen**. There is no
 - If the AI call fails, the card still appears with an empty draft and a note; tap **Redraft**.
 - Shopify-number matching uses `mcf_order_mapping` (limited detail). Add a Shopify node in the lookup step if you want line items for Shopify-only orders.
 
-### Sending from Zoho
-Replies go out from your official Zoho address, with `Reply-To` set to your Gmail. Edit the two constants in the `Mail settings (EDIT ME)` node: `FROM` (your Zoho address or an alias on that account) and `REPLY_TO` (the Gmail that receives Shopify's forwards). A customer's answer lands in Gmail as a new thread; the board attaches it to their open "Order ID" conversation by email address.
+### Sending
+Replies are sent by the Gmail node `Send email` from the Gmail account you connect, inside the customer's Gmail thread. A customer's answer to a Shopify contact-form mail may arrive as a new thread; the board attaches it to their open "Order ID" conversation by email address.
+
+### Stage machine and Amazon confirmation
+Every stage change goes through one function (the `stage.js` block at the top of `Build prompt`, `Stage check (send)`, `Stage check (close)` and `Judge Amazon response`). Anything not listed there is refused (HTTP 409 and the app shows the reason), and every move is written to `comms_stage_log` and the ticket's `status` column that the board reads.
+- **Inbound → Order ID:** only by sending the clarification email.
+- **→ Processing:** the AI found the order. Refund / replacement / return emails can only be sent from Processing and keep the ticket there.
+- **→ Done:** either "Close without replying" (refused while a refund / replacement / return is pending), or the `Every 15 minutes` row: it asks Amazon through your proxy and moves the ticket to Done only on a successful JSON answer, storing it in `confirmation`:
+  - **Refund** (Amazon orders): `GET /refund-status/<order id>` must return `ok` with a refund event posted after the ticket was created.
+  - **Replacement:** `GET /mcf/fulfillment-orders/<id>` must return the fulfillment order with status RECEIVED / PLANNING / PROCESSING / COMPLETE. The id is `ticket.mcf_order_id` if set, else `Replacement-<order id>` (change `replacementId` in `Plan Amazon check` to match how you name replacement MCF orders).
+  - Shopify-order refunds and returns cannot be confirmed from Amazon, so they stay in Processing until you decide how to signal them.
+- Deploy the updated amazon-spapi-proxy (adds `/refund-status`) and run `sql/schema.sql` again: it adds the new columns and moves any Done ticket without Amazon confirmation back to Processing.
 
 ### How it works now (everything is in the n8n workflow)
 The app server is only a proxy to n8n; there is no database access in it. All behaviour is in the workflow so you keep control:
-- **Columns:** Inbound (no order matched yet) → Order ID (you asked for it, waiting) → **Processing** (order matched; after you send a replacement / refund / return reply it **stays here**) → Done (only "Close without replying" today; a ticket will move to Done from Amazon-confirmed refunds / replacements once that sync exists, there is deliberately no manual "mark processed"). Edit it in `Build prompt` (status after a draft), `Mark sent` (status after sending) and `Mark done`.
+- **Columns:** Inbound (no order matched yet) → Order ID (you asked for it, waiting) → **Processing** (order matched; after you send a replacement / refund / return reply it **stays here**) → Done (only by Amazon confirmation, or "Close without replying" when nothing is pending; there is deliberately no manual "mark processed"). The rules live in `stage.js` (see above).
 - **One ticket per customer:** the `Merge same-email tickets` node runs on every board load and folds all tickets of the same mailbox (capitals, spaces, `+tags`, Gmail dots ignored; Done ones included; History and `@shopify.com` senders excluded) into the most recent one, keeping the matched order. For different emails use **Merge with another ticket…** in the app (`Merge: pick tickets` / `move messages` / `delete folded`).
 - **Returning customers:** `Lookup thread` reuses the order matched on the customer's earlier ticket, so the AI proposes a reply straight away.
 - **Order panel:** `Live order details` reads title, ASIN, SKU, quantity, price, total and purchase date live from the finance database (SELECT only). Shopify SKUs map to ASINs via `sku_parameters`.

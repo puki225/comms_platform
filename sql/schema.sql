@@ -53,3 +53,29 @@ DROP FUNCTION IF EXISTS comms_status_flow();
 
 -- One-off: tickets already waiting with a matched order move to Processing.
 UPDATE comms_conversations SET status = 'processing' WHERE status = 'inbound' AND draft_kind = 'proposal';
+
+-- ---- Stage machine + Amazon confirmation (all decisions are made in n8n; these columns only record them) ----
+ALTER TABLE comms_conversations ADD COLUMN IF NOT EXISTS action_sent_at TIMESTAMPTZ;   -- when the refund / replacement / return email went out
+ALTER TABLE comms_conversations ADD COLUMN IF NOT EXISTS confirmation   JSONB;         -- Amazon's proof (set only when Amazon answered successfully)
+ALTER TABLE comms_conversations ADD COLUMN IF NOT EXISTS confirmed_at   TIMESTAMPTZ;
+ALTER TABLE comms_conversations ADD COLUMN IF NOT EXISTS mcf_order_id   TEXT;          -- optional: MCF seller fulfillment order id of the replacement
+
+CREATE TABLE IF NOT EXISTS comms_stage_log (
+  id              BIGSERIAL PRIMARY KEY,
+  conversation_id INTEGER NOT NULL REFERENCES comms_conversations(id) ON DELETE CASCADE,
+  from_status     TEXT,
+  to_status       TEXT NOT NULL,
+  event           TEXT NOT NULL,
+  detail          TEXT,
+  at              TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_comms_stage_log_conv ON comms_stage_log (conversation_id, at);
+
+-- One-off clean-up: a ticket in Done with a refund / replacement / return that Amazon never confirmed goes back to Processing.
+WITH moved AS (
+  UPDATE comms_conversations SET status = 'processing', closed_at = NULL, action_sent_at = COALESCE(action_sent_at, updated_at)
+  WHERE status = 'done' AND final_action IN ('replacement', 'refund', 'return') AND confirmation IS NULL
+  RETURNING id
+)
+INSERT INTO comms_stage_log (conversation_id, from_status, to_status, event, detail)
+SELECT id, 'done', 'processing', 'migration', 'Done without Amazon confirmation' FROM moved;

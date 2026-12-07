@@ -313,7 +313,7 @@ function renderSheet() {
     foot.append(h('button', { class: 'btn primary', id: 'activate', onclick: () => activate(oi.value) }, 'Bring to Inbound'));
   } else if (!done) {
     if (c.status === 'processing') body.append(h('div', { class: 'box' }, h('h3', {}, ACTIONS[c.final_action] ? 'Reply sent · ' + ACTIONS[c.final_action] : 'Order matched · processing'),
-      h('p', { class: 'reasoning' }, ACTIONS[c.final_action] ? 'Do the ' + ACTIONS[c.final_action].toLowerCase() + ' in Shopify / Amazon. This ticket stays in Processing until it is confirmed from the Amazon data.' : 'Reply to the customer below. After you send an option it stays in Processing until the refund / replacement / return is confirmed from the Amazon data.')));
+      h('p', { class: 'reasoning' }, ACTIONS[c.final_action] ? 'Do the ' + ACTIONS[c.final_action].toLowerCase() + ' in Shopify / Amazon. It moves to Done by itself only when Amazon returns a successful response (refund booked, or the MCF replacement order accepted). Checked every 15 min.' : 'Reply to the customer below. After you send an option it stays in Processing until Amazon confirms the refund / replacement.')));
     const oi = h('input', { id: 'order-input', placeholder: 'Amazon 123-1234567-1234567 or Shopify #1234', value: c.order_id || '', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
     const matcher = h('div', { class: 'box' }, h('h3', {}, c.order_json ? 'Wrong order?' : 'No order matched, enter it here'),
       h('div', { class: 'inline' }, oi, h('button', { class: 'btn', disabled: S.busy, onclick: () => redraft(oi.value) }, 'Match')));

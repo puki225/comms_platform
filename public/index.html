@@ -293,7 +293,8 @@ function renderSheet() {
   const rel = Number(S.related) || 0;
   if (rel > 0 && !hist) body.append(h('div', { class: 'box' }, h('h3', {}, rel + ' other ticket' + (rel > 1 ? 's' : '') + ' from this email'),
     h('p', { class: 'reasoning' }, 'Join them into this one: all messages in a single conversation, the other cards disappear.'),
-    h('button', { class: 'btn', id: 'merge', disabled: S.busy, onclick: mergeTickets }, 'Merge into this ticket')));
+    h('button', { class: 'btn', id: 'merge', disabled: S.busy, onclick: () => mergeTickets() }, 'Merge into this ticket')));
+  if (!hist) body.append(pickerBox(rel));
   if (hist) {
     const oi = h('input', { id: 'order-input', placeholder: 'Order ID (optional, else I search the email)', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
     body.append(h('div', { class: 'box' }, h('h3', {}, 'Old email · not active'), h('p', { class: 'reasoning' }, 'Bring it to Inbound to match the order and get an AI-drafted reply.'), h('div', { class: 'inline' }, oi)));
@@ -324,13 +325,36 @@ function renderSheet() {
     body.append(h('div', { class: 'box' }, h('h3', {}, 'Outcome · ' + (ACTIONS[c.final_action] || c.final_action || 'Done')), h('div', { class: 'msg out' }, c.final_reply)));
   }
 }
-async function mergeTickets() {
-  const b = $('merge'); b.disabled = true; b.replaceChildren(h('span', { class: 'spin' }), 'Merging…');
+function pickerBox(rel) {
+  const P = S.pick;
+  if (!P || P.id !== S.open) return h('div', { class: 'box' }, h('button', { class: 'link', onclick: openPicker }, 'Merge with another ticket…'));
+  const box = h('div', { class: 'box' }, h('h3', {}, 'Merge into this ticket'), h('p', { class: 'reasoning' }, 'Tick the tickets to fold in (any email). Same-email ones come first.'));
+  if (!P.list) { box.append(h('div', { class: 'empty' }, h('span', { class: 'spin' }), 'Loading…')); return box; }
+  if (!P.list.length) box.append(h('p', { class: 'reasoning' }, 'No other tickets.'));
+  for (const t of P.list) {
+    const on = P.sel.has(t.id);
+    box.append(h('button', { class: 'chip' + (on ? ' on' : ''), style: 'display:block;width:100%;text-align:left;margin:6px 0', onclick: () => { on ? P.sel.delete(t.id) : P.sel.add(t.id); renderSheet(); } },
+      (on ? '✓ ' : '') + (t.customer_name || t.customer_email) + (t.same_email ? ' · same email' : t.same_name ? ' · same name' : ''),
+      h('small', { style: 'display:block;opacity:.7;font-weight:400' }, t.customer_email + ' · ' + (t.subject || '') .slice(0, 40) + ' · ' + t.status)));
+  }
+  box.append(h('div', { class: 'inline' },
+    h('button', { class: 'btn', disabled: !P.sel.size || S.busy, onclick: () => mergeTickets([...P.sel]) }, 'Merge ' + (P.sel.size || '') + ' selected'),
+    h('button', { class: 'link', onclick: () => { S.pick = null; renderSheet(); } }, 'Cancel')));
+  return box;
+}
+async function openPicker() {
+  S.pick = { id: S.open, list: null, sel: new Set() }; renderSheet();
+  try { const r = await api('candidates', { id: S.open }); if (S.pick) { S.pick.list = r.tickets || []; renderSheet(); } }
+  catch (e) { S.pick = null; renderSheet(); toast('Cannot list tickets: ' + e.message, 5000); }
+}
+async function mergeTickets(ids) {
+  const b = $('merge'); if (b) { b.disabled = true; b.replaceChildren(h('span', { class: 'spin' }), 'Merging…'); }
   try {
-    const r = await api('merge', { id: S.open }) || {};
+    const r = await api('merge', ids && ids.length ? { id: S.open, with: ids } : { id: S.open }) || {};
+    S.pick = null;
     S.detail = (await api('get', { id: S.open })).result; S.edits = {}; S.related = 0;
     toast('Merged ' + (r.merged || 0) + ' ticket(s). Tap Match to refresh the draft', 4500); renderSheet();
-  } catch (e) { b.disabled = false; b.textContent = 'Merge into this ticket'; toast('Merge failed: ' + e.message, 5000); }
+  } catch (e) { if (b) { b.disabled = false; b.textContent = 'Merge into this ticket'; } toast('Merge failed: ' + e.message, 5000); }
 }
 async function activate(orderId) {
   const b = $('activate'); b.disabled = true; b.replaceChildren(h('span', { class: 'spin' }), 'Drafting… ~10s');

@@ -28,6 +28,60 @@ function getPool() {
   pool.on('error', (e) => console.error('pg pool error', e.message));
   return pool;
 }
+// ---- Finance Postgres (READ ONLY: this code only ever runs SELECTs there) ----------------------------------
+// FINANCE_DATABASE_URL, or FINANCE_PGHOST / FINANCE_PGPORT / FINANCE_PGUSER / FINANCE_PGPASSWORD / FINANCE_PGDATABASE.
+// Use a read-only database user.
+let finPool = null;
+const FIN_CONFIGURED = () => !!(process.env.FINANCE_DATABASE_URL || process.env.FINANCE_PGHOST);
+function getFinPool() {
+  if (finPool || !FIN_CONFIGURED()) return finPool;
+  const { Pool } = require('pg');
+  const e = process.env;
+  const host = e.FINANCE_DATABASE_URL || e.FINANCE_PGHOST;
+  const local = /localhost|127\.0\.0\.1|\.railway\.internal/.test(host);
+  const opts = { max: 2, ssl: local || e.PGSSL === 'off' ? false : { rejectUnauthorized: false }, options: '-c default_transaction_read_only=on', statement_timeout: 8000 };
+  if (e.FINANCE_DATABASE_URL) opts.connectionString = e.FINANCE_DATABASE_URL.trim().replace(/^["']|["']$/g, '');
+  else Object.assign(opts, { host: e.FINANCE_PGHOST, port: +(e.FINANCE_PGPORT || 5432), user: e.FINANCE_PGUSER, password: e.FINANCE_PGPASSWORD, database: e.FINANCE_PGDATABASE });
+  finPool = new Pool(opts);
+  finPool.on('error', (er) => console.error('finance pg pool error', er.message));
+  return finPool;
+}
+
+// Live order details for a ticket: what was bought (title, ASIN, SKU, qty, price), order total and purchase date.
+async function orderDetails(db, fin, ticketId) {
+  const t = (await db.query('SELECT order_id, order_source FROM comms_conversations WHERE id = $1', [ticketId])).rows[0];
+  if (!t || !t.order_id) return { found: false, reason: 'no_order' };
+  const id = String(t.order_id).trim();
+  const looksAmazon = /^\d{3}-\d{7}-\d{7}$/.test(id);
+  if (looksAmazon || t.order_source === 'amazon') {
+    const o = (await fin.query(
+      `SELECT amazon_order_id, order_date, status, currency, gross_revenue, total_refunded, shipping_country, fulfillment_channel
+       FROM amazon_orders WHERE amazon_order_id = $1`, [id])).rows[0];
+    if (o) {
+      const lines = (await fin.query(
+        `SELECT asin, sku, title, quantity, unit_price, unit_price_currency, promotion_discount, quantity_refunded, amount_refunded
+         FROM amazon_order_lines WHERE amazon_order_id = $1 ORDER BY id`, [id])).rows;
+      return { found: true, source: 'amazon', order_id: id, date: o.order_date, currency: o.currency, total: o.gross_revenue, refunded: o.total_refunded,
+        status: o.status, ships_to: o.shipping_country, channel: o.fulfillment_channel,
+        items: lines.map((l) => ({ asin: l.asin, sku: l.sku, title: l.title, qty: l.quantity, unit_price: l.unit_price, line_total: l.unit_price == null ? null : (Number(l.unit_price) * (l.quantity || 1)).toFixed(2), discount: l.promotion_discount, refunded: l.amount_refunded })) };
+    }
+  }
+  const num = id.replace(/^#/, '');
+  const so = (await fin.query(
+    `SELECT shopify_order_id, shopify_order_number, order_date, currency, gross_revenue, total_refunded, financial_status, fulfillment_status, shipping_country
+     FROM shopify_orders WHERE shopify_order_number = $1 LIMIT 1`, [num])).rows[0];
+  if (so) {
+    const lines = (await fin.query(
+      `SELECT l.sku, l.product_title, l.variant_title, l.quantity, l.unit_price, l.discount_per_unit, l.line_gross, l.amount_refunded,
+              (SELECT p.asin FROM sku_parameters p WHERE p.sku = l.sku AND p.asin IS NOT NULL LIMIT 1) AS asin
+       FROM shopify_order_lines l WHERE l.shopify_order_id = $1 ORDER BY l.id`, [so.shopify_order_id])).rows;
+    return { found: true, source: 'shopify', order_id: num, date: so.order_date, currency: (so.currency || '').trim(), total: so.gross_revenue, refunded: so.total_refunded,
+      status: [so.financial_status, so.fulfillment_status].filter(Boolean).join(' / '), ships_to: so.shipping_country,
+      items: lines.map((l) => ({ asin: l.asin, sku: l.sku, title: [l.product_title, l.variant_title].filter(Boolean).join(' · '), qty: l.quantity, unit_price: l.unit_price, line_total: l.line_gross, discount: l.discount_per_unit, refunded: l.amount_refunded })) };
+  }
+  return { found: false, reason: 'not_in_finance_db' };
+}
+
 const SHOPIFY_SENDER = '%@shopify.com';
 // Same mailbox even if written differently: case, spaces, <angle brackets>, +tags, and dots/googlemail for Gmail.
 const NORM = (col) => `(CASE
@@ -110,7 +164,8 @@ async function consolidate(db) {
 const app = express();
 app.disable('x-powered-by');
 app.get('/health', async (_req, res) => {
-  const out = { ok: true, db: DB_CONFIGURED() };
+  const out = { ok: true, db: DB_CONFIGURED(), finance_db: FIN_CONFIGURED() };
+  if (FIN_CONFIGURED()) { try { await getFinPool().query('SELECT 1 FROM amazon_orders LIMIT 1'); out.finance_ok = true; } catch (e) { out.finance_ok = false; out.finance_error = String(e.message || e).slice(0, 160); } }
   const db = getPool();
   if (db) {
     try {
@@ -145,6 +200,14 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
       const picked = Array.isArray(body.with) ? body.with.map((x) => parseInt(x, 10)).filter(Number.isInteger) : null;
       return res.json(await mergeInto(db, id, true, picked));
     }
+    if (body.action === 'order') {
+      const db = getPool(), fin = getFinPool();
+      if (!db || !fin) return res.json({ found: false, reason: 'finance_db_not_configured' });
+      const id = parseInt(body.id, 10);
+      if (!Number.isInteger(id)) return res.status(400).json({ error: 'id required' });
+      try { return res.json(await orderDetails(db, fin, id)); }
+      catch (e) { return res.json({ found: false, reason: 'finance_db_error', detail: String(e.message || e).slice(0, 160) }); }
+    }
     // ---- everything else goes to n8n ----
     if (body.action === 'board' && getPool()) { try { res.set('x-merged', String(await consolidate(getPool()))); } catch (e) { console.error('consolidate failed', e.message); res.set('x-merge-error', String(e.message).slice(0, 120)); } }
     let r;
@@ -158,4 +221,4 @@ app.post('/api', express.json({ limit: '200kb' }), async (req, res) => {
 
 app.use(express.static(path.join(__dirname, 'public')));
 if (require.main === module) app.listen(PORT, '0.0.0.0', () => console.log(`Comms app on :${PORT} -> ${N8N_URL}/webhook/<path> | db ${DB_CONFIGURED() ? 'on' : 'off'}`));
-module.exports = { app, mergeInto, relatedCount, consolidate, candidates };
+module.exports = { app, mergeInto, relatedCount, consolidate, candidates, orderDetails };

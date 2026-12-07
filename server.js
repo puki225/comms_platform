@@ -45,6 +45,12 @@ async function mergeInto(db, targetId, includeDone) {
     if (!others.length) { await c.query('ROLLBACK'); return { id: t.id, merged: 0, messages: 0 }; }
     const ids = others.map((o) => o.id);
     const moved = await c.query('UPDATE comms_messages SET conversation_id = $1 WHERE conversation_id = ANY($2::int[])', [t.id, ids]);
+    // keep the matched order: if the surviving ticket has none, take the most recent one from the folded tickets
+    await c.query(
+      `UPDATE comms_conversations c SET order_id = o.order_id, order_source = o.order_source, order_json = o.order_json
+       FROM (SELECT order_id, order_source, order_json FROM comms_conversations
+             WHERE id = ANY($2::int[]) AND order_id IS NOT NULL ORDER BY last_message_at DESC LIMIT 1) o
+       WHERE c.id = $1 AND c.order_id IS NULL`, [t.id, ids]);
     const reopen = t.status === 'done' && others.some((o) => o.status !== 'done');
     await c.query(
       `UPDATE comms_conversations SET

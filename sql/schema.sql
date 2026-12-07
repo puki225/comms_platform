@@ -43,3 +43,25 @@ ALTER TABLE comms_conversations ADD CONSTRAINT comms_conversations_status_check
 
 CREATE INDEX IF NOT EXISTS idx_comms_conv_status ON comms_conversations (status, last_message_at DESC);
 CREATE INDEX IF NOT EXISTS idx_comms_msg_conv    ON comms_messages (conversation_id, sent_at);
+
+-- A returning customer: when a NEW ticket is created for an email address that already has a matched order,
+-- copy that order onto it, so the AI proposes a reply right away instead of asking for the order ID again.
+CREATE OR REPLACE FUNCTION comms_inherit_order() RETURNS trigger AS $$
+DECLARE prev RECORD;
+BEGIN
+  IF NEW.order_id IS NULL AND NEW.status <> 'history' AND NEW.customer_email IS NOT NULL
+     AND lower(NEW.customer_email) NOT LIKE '%@shopify.com' THEN
+    SELECT order_id, order_source, order_json INTO prev
+    FROM comms_conversations
+    WHERE order_id IS NOT NULL AND lower(trim(customer_email)) = lower(trim(NEW.customer_email))
+    ORDER BY last_message_at DESC LIMIT 1;
+    IF FOUND THEN
+      NEW.order_id := prev.order_id; NEW.order_source := prev.order_source; NEW.order_json := prev.order_json;
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_comms_inherit_order ON comms_conversations;
+CREATE TRIGGER trg_comms_inherit_order BEFORE INSERT ON comms_conversations
+  FOR EACH ROW EXECUTE FUNCTION comms_inherit_order();

@@ -238,7 +238,8 @@ async function openConv(id) {
   S.open = id; S.detail = null; S.edits = {}; S.armed = false;
   $('sheet').classList.add('on'); renderSheet();
   try {
-    S.detail = (await api('get', { id })).result; S.related = 0;
+    S.detail = (await api('get', { id })).result; S.related = 0; S.order = null;
+    api('order', { id }).then((r) => { if (S.open === id && r && r.found) { S.order = r; S.orderFor = id; renderSheet(); } }).catch(() => {});
     api('related', { id }).then((r) => { if (S.open === id) { S.related = r.related || 0; if (S.related) renderSheet(); } }).catch(() => {});
     const c = S.detail.conversation;
     S.choice = c.drafts ? (c.recommended_action && c.drafts[c.recommended_action] !== undefined ? c.recommended_action : Object.keys(c.drafts)[0]) : null;
@@ -247,34 +248,41 @@ async function openConv(id) {
 }
 function closeSheet() { S.open = null; S.detail = null; $('sheet').classList.remove('on'); load(true); }
 
-function orderBox(c) {
+// Normalise the order into one shape: live finance data (S.order) when available, else what n8n saved on the ticket.
+function orderView(c) {
+  if (S.order && S.order.found && S.orderFor === c.id) return S.order;
   const o = c.order_json || {};
-  const rows = [];
-  const row = (k, v) => v != null && v !== '' && v !== false && rows.push(h('div', { class: 'row' }, h('span', {}, k), h('span', {}, String(v))));
+  if (o.amazon) {
+    const a = o.amazon.order || {};
+    return { found: true, source: 'amazon', order_id: a.amazon_order_id || c.order_id, date: a.order_date, currency: a.currency, total: a.gross_revenue, refunded: a.total_refunded, status: a.status, ships_to: a.shipping_country,
+      items: (o.amazon.lines || []).map((l) => ({ asin: l.asin, sku: l.sku, title: l.title, qty: l.quantity, unit_price: l.unit_price, line_total: l.unit_price == null ? null : Number(l.unit_price) * (l.quantity || 1), refunded: l.amount_refunded })), returns: (o.amazon.returns || []).length };
+  }
+  if (o.shopify) {
+    const so = o.shopify.order || {};
+    return { found: true, source: 'shopify', order_id: c.order_id, date: so.order_date, currency: (so.currency || '').trim(), total: so.gross_revenue, refunded: so.total_refunded,
+      status: [so.financial_status, so.fulfillment_status].filter(Boolean).join(' / '), ships_to: so.shipping_country,
+      items: (o.shopify.lines || []).map((l) => ({ asin: l.asin, sku: l.sku, title: [l.product_title, l.variant_title].filter(Boolean).join(' · '), qty: l.quantity, unit_price: l.unit_price, line_total: l.line_gross, refunded: l.amount_refunded })) };
+  }
+  return null;
+}
+function orderBox(c) {
+  const v = orderView(c);
+  if (!v) return h('div', { class: 'box' }, h('h3', {}, 'Order'), h('p', { class: 'reasoning' }, '#' + c.order_id + ' (not found in the orders database yet)'));
   const money = (n, cur) => (n == null || n === '' || isNaN(Number(n))) ? null : Number(n).toFixed(2) + (cur ? ' ' + cur : '');
   const day = (d) => d && !isNaN(new Date(d)) ? new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : null;
-  let sum = '#' + c.order_id, items = [];
-  if (o.amazon) {
-    const a = o.amazon.order || {}, cur = a.currency || '';
-    items = (o.amazon.lines || []).map((l) => ({ t: l.title || l.sku || 'Item', q: l.quantity || 1, p: l.unit_price }));
-    row('Source', 'Amazon ' + (a.amazon_order_id || c.order_id)); row('Purchased', day(a.order_date));
-    row('Order total', money(a.gross_revenue, cur)); row('Status', a.status);
-    row('Refunded', Number(a.total_refunded) > 0 && money(a.total_refunded, cur));
-    items.forEach((i) => row(i.t, '× ' + i.q + (i.p != null ? ' @ ' + money(i.p, cur) : '')));
-    if ((o.amazon.returns || []).length) row('Returns on file', o.amazon.returns.length);
-    sum = [sum, day(a.order_date), money(a.gross_revenue, cur), items[0] && items[0].t].filter(Boolean).join(' · ');
-  } else if (o.shopify) {
-    const so = o.shopify.order || {}, ls = o.shopify.lines || [], cur = (so.currency || '').trim();
-    items = ls.map((l) => ({ t: l.product_title || l.sku || 'Item', q: l.quantity || 1, p: l.unit_price }));
-    row('Source', 'Shopify #' + c.order_id); row('Purchased', day(so.order_date));
-    row('Order total', money(so.gross_revenue, cur)); row('Payment', so.financial_status);
-    row('Fulfilment', so.fulfillment_status || (o.shopify.fulfilment && o.shopify.fulfilment.fulfillment_order_status));
-    row('Ships to', so.shipping_country);
-    items.forEach((i) => row(i.t, '× ' + i.q + (i.p != null ? ' @ ' + money(i.p, cur) : '')));
-    row('Refunded', Number(so.total_refunded) > 0 && money(so.total_refunded, cur));
-    sum = [sum, day(so.order_date), money(so.gross_revenue, cur), items[0] && items[0].t].filter(Boolean).join(' · ');
-  } else if (o.note) row('Order', '#' + c.order_id + ' (not in database yet)');
-  const d = h('details', { class: 'box order' }, h('summary', {}, h('span', { class: 'sum' }, sum)), rows);
+  const rows = [];
+  const row = (k, val) => val != null && val !== '' && val !== false && rows.push(h('div', { class: 'row' }, h('span', {}, k), h('span', {}, String(val))));
+  row('Order', (v.source === 'amazon' ? 'Amazon ' : 'Shopify #') + v.order_id); row('Purchased', day(v.date));
+  row('Order total', money(v.total, v.currency)); row('Status', v.status); row('Ships to', v.ships_to);
+  row('Refunded', Number(v.refunded) > 0 && money(v.refunded, v.currency));
+  if (v.returns) row('Returns on file', v.returns);
+  const items = (v.items || []).map((i) => h('div', { class: 'item', style: 'padding:10px 0;border-top:1px solid var(--border2)' },
+    h('div', { style: 'font-weight:600' }, i.title || i.sku || 'Item'),
+    h('div', { class: 'mono', style: 'font-size:12px;opacity:.75;margin:2px 0' }, [i.asin ? 'ASIN ' + i.asin : null, i.sku ? 'SKU ' + i.sku : null].filter(Boolean).join(' · ') || 'no ASIN on file'),
+    h('div', { class: 'mono', style: 'font-size:13px' }, (i.qty || 1) + ' × ' + (money(i.unit_price, v.currency) || '?') + (i.line_total != null && i.line_total !== '' ? '  =  ' + money(i.line_total, v.currency) : '') + (Number(i.refunded) > 0 ? '   (refunded ' + money(i.refunded, v.currency) + ')' : ''))));
+  const n = (v.items || []).length, qty = (v.items || []).reduce((t, i) => t + (Number(i.qty) || 1), 0);
+  const sum = ['#' + c.order_id, day(v.date), money(v.total, v.currency), n ? n + ' item' + (n > 1 ? 's' : '') + (qty !== n ? ' · qty ' + qty : '') : null].filter(Boolean).join(' · ');
+  const d = h('details', { class: 'box order' }, h('summary', {}, h('span', { class: 'sum' }, sum)), rows, items.length ? h('div', { style: 'margin-top:8px' }, items) : null);
   d.open = true;
   return d;
 }
@@ -289,7 +297,7 @@ function renderSheet() {
   body.append(h('p', { class: 'subject' }, c.subject || ''));
   for (const m of S.detail.messages) body.append(h('div', { class: 'msg ' + m.direction }, h('small', {}, (m.direction === 'in' ? 'Customer' : 'You') + ' · ' + new Date(m.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })), m.body));
 
-  if (c.order_json) body.append(orderBox(c));
+  if (c.order_json || (S.order && S.orderFor === c.id)) body.append(orderBox(c));
   const rel = Number(S.related) || 0;
   if (rel > 0 && !hist) body.append(h('div', { class: 'box' }, h('h3', {}, rel + ' other ticket' + (rel > 1 ? 's' : '') + ' from this email'),
     h('p', { class: 'reasoning' }, 'Join them into this one: all messages in a single conversation, the other cards disappear.'),

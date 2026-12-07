@@ -46,9 +46,9 @@ Shopify admin → Settings → Notifications → Sender email / customer email f
    - **Postgres** pointing at the comms DB (every `Postgres` node except the finance ones; name it "Postgres Comm")
    - **Postgres** pointing at the finance DB (`Lookup order`, `Lookup order (redraft)` and `Live order details`; name it "Finance Postgres")
    - **OpenAI API** (the two `OpenAI model` nodes under each `AI draft` agent). Needs an OpenAI API key with billing enabled.
-3. Open the **App API** webhook node and change its **Path** from `comms-api` to a long random string (e.g. `comms-8f3k2p9x7q1m4z6w`). That path is the only secret: keep it private and set the same value as `N8N_WEBHOOK_PATH` on the Railway app service.
+3. The **App API** webhook node already has its secret path preset in the workflow. Set the same value as `N8N_WEBHOOK_PATH` on the Railway app service. Keep the repo private: that path is the only secret. To change it, edit the **Path** in that node and the Railway variable together.
 4. Optional: in the two `Build prompt` nodes edit `BRAND` and `POLICY` (your rules for when to replace / refund / return). Keep both copies in sync.
-5. **Activate** the workflow. The production webhook is `https://<your-n8n>/webhook/comms-api`.
+5. **Activate** the workflow. The production webhook is `https://<your-n8n>/webhook/<that path>`.
 
 ### 3b. Scan your old emails into History (once)
 In the workflow, open the **Config** node (bottom row, "One-off history scan"): set `AFTER` (e.g. `2025/01/01`) and `LIMIT`, then click **Execute workflow** on the *Run history scan* trigger. It reads `in:inbox -from:me` (skipping Promotions/Social/Updates/Forums), saves each thread as `history`, and can be re-run safely (duplicates are ignored). Start with a small `LIMIT` (e.g. 50) to check it works, then raise it. It does not need the workflow to be active.

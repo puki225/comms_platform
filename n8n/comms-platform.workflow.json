@@ -80,7 +80,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -138,7 +138,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -266,7 +266,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -578,7 +578,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -600,7 +600,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -639,7 +639,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -678,7 +678,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -743,7 +743,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -782,7 +782,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -820,7 +820,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -948,7 +948,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -987,7 +987,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -1026,7 +1026,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -1065,7 +1065,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -1089,7 +1089,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -1113,7 +1113,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -1152,7 +1152,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -1191,7 +1191,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -1230,7 +1230,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true
@@ -1376,7 +1376,7 @@
       "credentials": {
         "postgres": {
           "id": "",
-          "name": "Railway Postgres"
+          "name": "Postgres Comm"
         }
       },
       "alwaysOutputData": true

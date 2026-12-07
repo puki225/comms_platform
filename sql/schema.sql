@@ -8,9 +8,9 @@ CREATE TABLE IF NOT EXISTS comms_conversations (
   customer_email     TEXT NOT NULL,
   customer_name      TEXT,
   subject            TEXT,
-  -- the 3 kanban columns + 'history' (old emails you can bring to 'inbound' later)
+  -- the kanban columns (inbound, needs_order_id, processing, done) + 'history' (old emails you can bring to 'inbound' later)
   status             TEXT NOT NULL DEFAULT 'inbound'
-                     CHECK (status IN ('inbound', 'needs_order_id', 'done', 'history')),
+                     CHECK (status IN ('inbound', 'needs_order_id', 'processing', 'done', 'history')),
   -- what the current AI draft is: a proposal (3 options) or an order-ID clarification
   draft_kind         TEXT CHECK (draft_kind IN ('proposal', 'clarification')),
   order_id           TEXT,
@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS comms_messages (
 -- Upgrade for databases created before the History feature (no-op on fresh installs)
 ALTER TABLE comms_conversations DROP CONSTRAINT IF EXISTS comms_conversations_status_check;
 ALTER TABLE comms_conversations ADD CONSTRAINT comms_conversations_status_check
-  CHECK (status IN ('inbound', 'needs_order_id', 'done', 'history'));
+  CHECK (status IN ('inbound', 'needs_order_id', 'processing', 'done', 'history'));
 
 CREATE INDEX IF NOT EXISTS idx_comms_conv_status ON comms_conversations (status, last_message_at DESC);
 CREATE INDEX IF NOT EXISTS idx_comms_msg_conv    ON comms_messages (conversation_id, sent_at);
@@ -65,3 +65,28 @@ END $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS trg_comms_inherit_order ON comms_conversations;
 CREATE TRIGGER trg_comms_inherit_order BEFORE INSERT ON comms_conversations
   FOR EACH ROW EXECUTE FUNCTION comms_inherit_order();
+
+-- Kanban flow: Inbound -> Order ID -> Processing -> Done.
+--  * a ticket whose order is matched (an AI proposal is ready) sits in Processing, not Inbound;
+--  * when n8n "closes" it after you send a replacement/refund/return reply, it stays in Processing until you
+--    tap "Mark processed" in the app (that goes through the app server, which sets comms.processed = 'on').
+CREATE OR REPLACE FUNCTION comms_status_flow() RETURNS trigger AS $$
+BEGIN
+  IF NEW.status = 'inbound' AND NEW.draft_kind = 'proposal' THEN
+    NEW.status := 'processing';
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW.status = 'done' AND OLD.status <> 'done'
+     AND NEW.final_action IN ('replacement', 'refund', 'return')
+     AND COALESCE(current_setting('comms.processed', true), '') <> 'on' THEN
+    NEW.status := 'processing';
+    NEW.closed_at := NULL;
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_comms_status_flow ON comms_conversations;
+CREATE TRIGGER trg_comms_status_flow BEFORE INSERT OR UPDATE ON comms_conversations
+  FOR EACH ROW EXECUTE FUNCTION comms_status_flow();
+
+-- One-off: tickets already waiting with a matched order move to Processing.
+UPDATE comms_conversations SET status = 'processing' WHERE status = 'inbound' AND draft_kind = 'proposal';

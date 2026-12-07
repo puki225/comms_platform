@@ -46,7 +46,7 @@ main{flex:1;overflow:hidden;position:relative}
 .col h2{display:none}
 .card{display:block;width:100%;text-align:left;position:relative;overflow:hidden;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 16px 14px;margin-bottom:10px;transition:border-color .2s}
 .card::before{content:'';position:absolute;top:0;left:0;right:0;height:2px;background:var(--accent);opacity:.6}
-.card.s-needs_order_id::before{background:var(--warn)} .card.s-done::before{background:var(--ok)} .card.s-history::before{background:var(--mute)}
+.card.s-needs_order_id::before{background:var(--warn)} .card.s-processing::before{background:var(--accent2)} .card.s-done::before{background:var(--ok)} .card.s-history::before{background:var(--mute)}
 .card:active{border-color:var(--line2);transform:scale(.99)}
 .card .top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
 .card .name{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -110,7 +110,7 @@ textarea#reply:focus{border-color:var(--accent)}
 /* desktop: real kanban */
 @media (min-width:900px){
   .tabs{display:none}
-  main{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;padding:16px 20px}
+  main{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;padding:16px 14px}
   .col{position:static;display:block;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;overflow-y:auto}
   .col h2{display:block;margin:2px 4px 12px;font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
   .card{background:var(--bg)}
@@ -143,6 +143,7 @@ textarea#reply:focus{border-color:var(--accent)}
 const COLS = [
   { id: 'inbound', label: 'Inbound' },
   { id: 'needs_order_id', label: 'Order ID' },
+  { id: 'processing', label: 'Processing' },
   { id: 'done', label: 'Done' },
   { id: 'history', label: 'History' },
 ];
@@ -209,6 +210,10 @@ function badgesFor(c) {
     else b.push(['New', '']);
   } else if (c.status === 'needs_order_id') {
     b.push([c.draft_kind === 'clarification' ? 'Customer replied, no order ID' : 'Waiting for customer', c.draft_kind ? 'bad' : '']);
+  } else if (c.status === 'processing') {
+    if (ACTIONS[c.final_action]) b.push(['Reply sent · ' + ACTIONS[c.final_action] + ' to process', 'warn']);
+    else if (c.draft_kind === 'proposal') b.push(['Draft ready' + (c.recommended_action ? ' · ' + (ACTIONS[c.recommended_action] || '') : ''), 'ok']);
+    else b.push(['Order matched', '']);
   } else b.push([c.final_action ? (ACTIONS[c.final_action] || (c.final_action === 'closed' ? 'Closed' : 'Replied')) : 'Done', 'ok']);
   if (c.order_id) b.push(['#' + c.order_id, 'mono']);
   return b;
@@ -307,6 +312,9 @@ function renderSheet() {
     body.append(h('div', { class: 'box' }, h('h3', {}, 'Old email · not active'), h('p', { class: 'reasoning' }, 'Bring it to Inbound to match the order and get an AI-drafted reply.'), h('div', { class: 'inline' }, oi)));
     foot.append(h('button', { class: 'btn primary', id: 'activate', onclick: () => activate(oi.value) }, 'Bring to Inbound'));
   } else if (!done) {
+    if (c.status === 'processing') body.append(h('div', { class: 'box' }, h('h3', {}, ACTIONS[c.final_action] ? 'Reply sent · ' + ACTIONS[c.final_action] : 'Order matched · processing'),
+      h('p', { class: 'reasoning' }, ACTIONS[c.final_action] ? 'Now do the ' + ACTIONS[c.final_action].toLowerCase() + ' in Shopify / Amazon, then mark it processed.' : 'Reply to the customer below. Once the refund / replacement / return is done, mark it processed.'),
+      h('button', { class: 'btn primary', id: 'processed', disabled: S.busy, onclick: markProcessed }, 'Mark processed → Done')));
     const oi = h('input', { id: 'order-input', placeholder: 'Amazon 123-1234567-1234567 or Shopify #1234', value: c.order_id || '', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
     const matcher = h('div', { class: 'box' }, h('h3', {}, c.order_json ? 'Wrong order?' : 'No order matched, enter it here'),
       h('div', { class: 'inline' }, oi, h('button', { class: 'btn', disabled: S.busy, onclick: () => redraft(oi.value) }, 'Match')));
@@ -386,7 +394,7 @@ async function send() {
   S.busy = true; paintSend();
   try {
     await api('send', { id: S.open, reply: text, chosen: chosenKey() });
-    toast(chosenKey() === 'clarification' ? 'Sent · moved to Order ID' : 'Sent ✓ · moved to Done');
+    toast(chosenKey() === 'clarification' ? 'Sent · moved to Order ID' : 'Sent ✓ · now in Processing');
     S.busy = false; S.armed = false; closeSheet();
   } catch (e) { S.busy = false; S.armed = false; paintSend(); toast('Not sent: ' + e.message, 5000); }
 }
@@ -400,6 +408,11 @@ async function redraft(orderId) {
     const c = S.detail.conversation; S.choice = c.drafts ? (c.recommended_action && c.drafts[c.recommended_action] !== undefined ? c.recommended_action : Object.keys(c.drafts)[0]) : null;
     renderSheet();
   } catch (e) { S.busy = false; renderSheet(); toast('Redraft failed: ' + e.message, 5000); }
+}
+async function markProcessed() {
+  const b = $('processed'); if (b) { b.disabled = true; b.replaceChildren(h('span', { class: 'spin' }), 'Saving…'); }
+  try { await api('processed', { id: S.open }); toast('Processed ✓ · moved to Done'); closeSheet(); }
+  catch (e) { if (b) { b.disabled = false; b.textContent = 'Mark processed → Done'; } toast('Failed: ' + e.message, 5000); }
 }
 async function closeNoReply() {
   if (!confirm('Move to Done without replying?')) return;

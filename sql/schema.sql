@@ -130,3 +130,9 @@ UPDATE comms_messages
 SET body = btrim(substring(body from '(?:^|\n)[ \t]*(?:Comment|Comments|Body|Message):[ \t]*\n?([\s\S]*)$'))
 WHERE direction = 'in' AND body LIKE 'You received a new message%'
   AND body ~ '\n[ \t]*(Comment|Comments|Body|Message):';
+
+-- ---- Refund / replacement are now started from the panel buttons, not by sending an email ----
+-- Tickets that only had an email (no button press logged) are no longer "pending": they return to a plain reply state.
+UPDATE comms_conversations c SET final_action = 'reply', action_sent_at = NULL
+WHERE c.status = 'processing' AND c.final_action IN ('refund', 'replacement', 'return') AND c.confirmation IS NULL
+  AND NOT EXISTS (SELECT 1 FROM comms_stage_log l WHERE l.conversation_id = c.id AND l.event = 'action_started');

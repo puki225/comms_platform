@@ -171,7 +171,7 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// ---- STAGE MACHINE: the single place that decides how a ticket moves between stages -------------------\n// Stages: inbound -> needs_order_id -> processing -> done   (+ history for old emails).\n// Every status change in this workflow goes through advance(); anything not listed here is refused.\nconst STAGES = ['inbound', 'needs_order_id', 'processing', 'done', 'history'];\nconst ACTIONS = ['replacement', 'refund', 'return'];\nconst OPEN = ['inbound', 'needs_order_id', 'processing'];\nconst RULES = {\n  // the AI drafted a reply for a ticket whose order was found / not found\n  draft_matched:   { from: STAGES, to: () => 'processing' },\n  draft_unmatched: { from: STAGES, to: (c) => (c.current === 'needs_order_id' || c.current === 'processing' ? c.current : 'inbound') },\n  // you sent an email\n  clarification_sent: { from: ['inbound', 'needs_order_id'], to: () => 'needs_order_id' },\n  action_sent:        { from: ['processing'], to: () => 'processing' },   // replacement / refund / return: stays until Amazon confirms\n  reply_sent:         { from: OPEN, to: (c) => c.current },               // plain reply: stage unchanged\n  // closing\n  close_without_reply: { from: OPEN, to: () => 'done',\n    guard: (c) => !ACTIONS.includes(c.final_action) || 'A ' + c.final_action + ' is still pending: it only reaches Done once Amazon confirms it.' },\n  amazon_confirmed:    { from: ['processing'], to: () => 'done',\n    guard: (c) => (ACTIONS.includes(c.final_action) && c.confirmed === true) || 'No successful Amazon response for this ticket.' },\n};\nfunction advance(current, event, ctx = {}) {\n  const cur = current || 'inbound', r = RULES[event];\n  if (!r) return { ok: false, from: cur, to: cur, event, reason: 'Unknown event ' + event };\n  if (!r.from.includes(cur)) return { ok: false, from: cur, to: cur, event, reason: event + ' is not allowed from ' + cur };\n  if (r.guard) { const g = r.guard(Object.assign({}, ctx, { current: cur })); if (g !== true) return { ok: false, from: cur, to: cur, event, reason: g }; }\n  return { ok: true, from: cur, to: r.to(Object.assign({}, ctx, { current: cur })), event };\n}\n// ----------------------------------------------------------------------------------------------------\n// ---- EDIT ME: brand + policy the AI should follow --------------------------------------------\nconst BRAND = 'Gritty Blenders';\nconst POLICY = [\n  'Damaged, defective or wrong item: prefer a free replacement; offer a refund if the customer clearly prefers it.',\n  'Lost in transit / not delivered: free replacement (or refund if they ask), no need for the customer to wait longer.',\n  'Does not fit / changed their mind: return for a refund, we send the return instructions.',\n  'Always put the customer first: be warm, take ownership, never blame the customer, never argue.',\n].join('\\n');\n// -----------------------------------------------------------------------------------------------\n\nconst t = $('Lookup thread').item.json;          // email thread (comms database)\nconst r = Object.assign({}, t, $json);        // + order data (finance database)\nconst amazon = r.amazon;\nconst shopify = r.shopify;\nconst found = !!(amazon || shopify);\nconst manual = !found && !!r.manual_order_id;\nconst mode = found || manual ? 'proposal' : 'clarification';\n\nconst st = advance(r.prior_status, mode === 'proposal' ? 'draft_matched' : 'draft_unmatched', { final_action: r.final_action });\nconst status = st.to;\n\nlet order_id = null, order_source = null, order_json = null;\nif (amazon) { order_id = amazon.order_id; order_source = 'amazon'; order_json = { amazon: { order: amazon.order_row, lines: amazon.lines, returns: amazon.returns } }; }\nelse if (shopify) { order_id = shopify.order_id; order_source = 'shopify'; order_json = { shopify: { order: shopify.order_row, lines: shopify.lines, fulfilment: shopify.mcf_row } }; }\nelse if (manual) { order_id = r.manual_order_id; order_source = 'manual'; order_json = { note: 'Order ID given by the agent, not found in the orders database.' }; }\n\nconst thread = (r.messages || []).map((m) => (m.direction === 'in' ? 'CUSTOMER' : 'US') + ': ' + m.body).join('\\n\\n---\\n\\n').slice(-7000);\nconst orderText = order_json ? JSON.stringify(order_json).slice(0, 6000) : 'none';\n\nlet system, user;\nif (mode === 'proposal') {\n  system = 'You are the customer support lead at ' + BRAND + '. You write replies to customers on behalf of the owner, who reviews every message before it is sent.\\n' +\n    'Customer first: warm, human, brief, take ownership, one short apology at most, a concrete next step. Never blame the customer. Never invent facts, tracking numbers, dates or amounts that are not in the order data.\\n' +\n    'Reply in the same language the customer wrote in. Plain text only, no markdown. Sign off as \"The ' + BRAND + ' team\" (translated if needed).\\n\\n' +\n    'Guidelines:\\n' + POLICY + '\\n\\n' +\n    'Return ONLY a valid JSON object, no prose, with exactly these keys:\\n' +\n    '{\"recommended\":\"replacement\"|\"refund\"|\"return\",\"reasoning\":\"1-2 sentences for the owner on why\",\"drafts\":{\"replacement\":\"full reply that offers a free replacement\",\"refund\":\"full reply that issues a refund\",\"return\":\"full reply that starts a return and explains the next step\"}}\\n' +\n    'All three drafts must be complete, ready-to-send emails that fit the customer\\'s actual problem.';\n  user = 'Customer: ' + r.customer_name + '\\nSubject: ' + r.subject + '\\n\\nOrder data (may be partial):\\n' + orderText + '\\n\\nConversation so far:\\n' + thread;\n} else {\n  system = 'You write short, friendly customer emails for ' + BRAND + '. The owner reviews each one before sending.\\n' +\n    'Task: we cannot find the customer\\'s order. Ask them for their order ID (Amazon order number like 123-1234567-1234567, or Shopify order number like #1234). ' +\n    'Mention where to find it (confirmation email / Amazon \"Your Orders\"). If they already gave a number we could not match, say we could not find it and ask them to double-check. ' +\n    'Reassure them we will sort it out as soon as we have it. Same language as the customer. Plain text, no markdown. Sign off as \"The ' + BRAND + ' team\".\\n' +\n    'Return ONLY a JSON object: {\"clarification\":\"the full email\"}';\n  const mentioned = [...(r.amazon_ids || []), ...(r.shopify_nums || [])];\n  user = 'Customer: ' + r.customer_name + '\\nSubject: ' + r.subject + '\\nNumbers they mentioned that we could not match: ' + (mentioned.length ? mentioned.join(', ') : 'none') + '\\n\\nConversation so far:\\n' + thread;\n}\n\nreturn [{\n  json: {\n    conversation_id: r.conversation_id,\n    status, stage_event: st.event, stage_from: st.from, mode, order_id, order_source, order_json,\n    system, user,\n  },\n}];\n"
+        "jsCode": "// ---- STAGE MACHINE: the single place that decides how a ticket moves between stages -------------------\n// Stages: inbound -> needs_order_id -> processing -> done   (+ history for old emails).\n// Every status change in this workflow goes through advance(); anything not listed here is refused.\nconst STAGES = ['inbound', 'needs_order_id', 'processing', 'done', 'history'];\nconst ACTIONS = ['replacement', 'refund', 'return'];\nconst OPEN = ['inbound', 'needs_order_id', 'processing'];\nconst RULES = {\n  // the AI drafted a reply for a ticket whose order was found / not found\n  draft_matched:   { from: STAGES, to: () => 'processing' },\n  draft_unmatched: { from: STAGES, to: (c) => (c.current === 'needs_order_id' || c.current === 'processing' ? c.current : 'inbound') },\n  // you sent an email\n  clarification_sent: { from: ['inbound', 'needs_order_id'], to: () => 'needs_order_id' },\n  action_sent:        { from: ['processing'], to: () => 'processing' },   // replacement / refund / return: stays until Amazon confirms\n  reply_sent:         { from: OPEN, to: (c) => c.current },               // plain reply: stage unchanged\n  // the panel buttons \"Start refund\" / \"Create MCF replacement\": this (not an email) starts the wait for Amazon\n  action_started: { from: ['processing'], to: () => 'processing',\n    guard: (c) => !ACTIONS.slice(0, 2).includes(c.kind) ? 'Unknown action ' + c.kind\n      : c.action_started_at ? 'A ' + c.final_action + ' was already started for this ticket.' : true },\n  // closing\n  close_without_reply: { from: OPEN, to: () => 'done',\n    guard: (c) => !ACTIONS.includes(c.final_action) || 'A ' + c.final_action + ' is still pending: it only reaches Done once Amazon confirms it.' },\n  amazon_confirmed:    { from: ['processing'], to: () => 'done',\n    guard: (c) => (ACTIONS.includes(c.final_action) && c.confirmed === true) || 'No successful Amazon response for this ticket.' },\n};\nfunction advance(current, event, ctx = {}) {\n  const cur = current || 'inbound', r = RULES[event];\n  if (!r) return { ok: false, from: cur, to: cur, event, reason: 'Unknown event ' + event };\n  if (!r.from.includes(cur)) return { ok: false, from: cur, to: cur, event, reason: event + ' is not allowed from ' + cur };\n  if (r.guard) { const g = r.guard(Object.assign({}, ctx, { current: cur })); if (g !== true) return { ok: false, from: cur, to: cur, event, reason: g }; }\n  return { ok: true, from: cur, to: r.to(Object.assign({}, ctx, { current: cur })), event };\n}\n// ----------------------------------------------------------------------------------------------------\n// ---- EDIT ME: brand + policy the AI should follow --------------------------------------------\nconst BRAND = 'Gritty Blenders';\nconst POLICY = [\n  'Damaged, defective or wrong item: prefer a free replacement; offer a refund if the customer clearly prefers it.',\n  'Lost in transit / not delivered: free replacement (or refund if they ask), no need for the customer to wait longer.',\n  'Does not fit / changed their mind: return for a refund, we send the return instructions.',\n  'Always put the customer first: be warm, take ownership, never blame the customer, never argue.',\n].join('\\n');\n// -----------------------------------------------------------------------------------------------\n\nconst t = $('Lookup thread').item.json;          // email thread (comms database)\nconst r = Object.assign({}, t, $json);        // + order data (finance database)\nconst amazon = r.amazon;\nconst shopify = r.shopify;\nconst found = !!(amazon || shopify);\nconst manual = !found && !!r.manual_order_id;\nconst mode = found || manual ? 'proposal' : 'clarification';\n\nconst st = advance(r.prior_status, mode === 'proposal' ? 'draft_matched' : 'draft_unmatched', { final_action: r.final_action });\nconst status = st.to;\n\nlet order_id = null, order_source = null, order_json = null;\nif (amazon) { order_id = amazon.order_id; order_source = 'amazon'; order_json = { amazon: { order: amazon.order_row, lines: amazon.lines, returns: amazon.returns } }; }\nelse if (shopify) { order_id = shopify.order_id; order_source = 'shopify'; order_json = { shopify: { order: shopify.order_row, lines: shopify.lines, fulfilment: shopify.mcf_row } }; }\nelse if (manual) { order_id = r.manual_order_id; order_source = 'manual'; order_json = { note: 'Order ID given by the agent, not found in the orders database.' }; }\n\nconst thread = (r.messages || []).map((m) => (m.direction === 'in' ? 'CUSTOMER' : 'US') + ': ' + m.body).join('\\n\\n---\\n\\n').slice(-7000);\nconst orderText = order_json ? JSON.stringify(order_json).slice(0, 6000) : 'none';\n\nlet system, user;\nif (mode === 'proposal') {\n  system = 'You are the customer support lead at ' + BRAND + '. You write replies to customers on behalf of the owner, who reviews every message before it is sent.\\n' +\n    'Customer first: warm, human, brief, take ownership, one short apology at most, a concrete next step. Never blame the customer. Never invent facts, tracking numbers, dates or amounts that are not in the order data.\\n' +\n    'Reply in the same language the customer wrote in. Plain text only, no markdown. Sign off as \"The ' + BRAND + ' team\" (translated if needed).\\n\\n' +\n    'Guidelines:\\n' + POLICY + '\\n\\n' +\n    'Return ONLY a valid JSON object, no prose, with exactly these keys:\\n' +\n    '{\"recommended\":\"replacement\"|\"refund\"|\"return\",\"reasoning\":\"1-2 sentences for the owner on why\",\"drafts\":{\"replacement\":\"full reply that offers a free replacement\",\"refund\":\"full reply that issues a refund\",\"return\":\"full reply that starts a return and explains the next step\"}}\\n' +\n    'All three drafts must be complete, ready-to-send emails that fit the customer\\'s actual problem.';\n  user = 'Customer: ' + r.customer_name + '\\nSubject: ' + r.subject + '\\n\\nOrder data (may be partial):\\n' + orderText + '\\n\\nConversation so far:\\n' + thread;\n} else {\n  system = 'You write short, friendly customer emails for ' + BRAND + '. The owner reviews each one before sending.\\n' +\n    'Task: we cannot find the customer\\'s order. Ask them for their order ID (Amazon order number like 123-1234567-1234567, or Shopify order number like #1234). ' +\n    'Mention where to find it (confirmation email / Amazon \"Your Orders\"). If they already gave a number we could not match, say we could not find it and ask them to double-check. ' +\n    'Reassure them we will sort it out as soon as we have it. Same language as the customer. Plain text, no markdown. Sign off as \"The ' + BRAND + ' team\".\\n' +\n    'Return ONLY a JSON object: {\"clarification\":\"the full email\"}';\n  const mentioned = [...(r.amazon_ids || []), ...(r.shopify_nums || [])];\n  user = 'Customer: ' + r.customer_name + '\\nSubject: ' + r.subject + '\\nNumbers they mentioned that we could not match: ' + (mentioned.length ? mentioned.join(', ') : 'none') + '\\n\\nConversation so far:\\n' + thread;\n}\n\nreturn [{\n  json: {\n    conversation_id: r.conversation_id,\n    status, stage_event: st.event, stage_from: st.from, mode, order_id, order_source, order_json,\n    system, user,\n  },\n}];\n"
       },
       "id": "00000000-0000-4000-8000-000000000009",
       "name": "Build prompt",
@@ -547,12 +547,36 @@
               },
               "renameOutput": true,
               "outputKey": "order"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "00000000-0000-4000-8000-000000000026",
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "act",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "act"
             }
           ]
         },
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000026",
+      "id": "00000000-0000-4000-8000-000000000027",
       "name": "Action",
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
@@ -567,7 +591,7 @@
         "query": "DO $$\nDECLARE g RECORD; keep_id int; others int[]; new_status text;\nBEGIN\n  FOR g IN\n    SELECT array_agg(id ORDER BY last_message_at DESC, id DESC) AS ids\n    FROM (SELECT id, last_message_at, (CASE\n  WHEN lower(btrim(customer_email, ' <>\"')) ~ '@(gmail|googlemail)\\.com$'\n    THEN replace(regexp_replace(lower(btrim(customer_email, ' <>\"')), '(\\+[^@]*)?@.*$', ''), '.', '') || '@gmail.com'\n  ELSE regexp_replace(lower(btrim(customer_email, ' <>\"')), '\\+[^@]*@', '@') END) AS em FROM comms_conversations\n          WHERE status <> 'history' AND customer_email NOT ILIKE '%@shopify.com') x\n    GROUP BY em HAVING count(*) > 1\n  LOOP\n    keep_id := g.ids[1]; others := g.ids[2:array_length(g.ids, 1)];\n    SELECT CASE WHEN k.status = 'done' AND EXISTS (SELECT 1 FROM comms_conversations WHERE id = ANY(others) AND status <> 'done')\n                THEN CASE WHEN EXISTS (SELECT 1 FROM comms_conversations WHERE id = ANY(others) AND status = 'processing') THEN 'processing'\n                          WHEN EXISTS (SELECT 1 FROM comms_conversations WHERE id = ANY(others) AND status = 'needs_order_id') THEN 'needs_order_id'\n                          ELSE 'inbound' END\n                ELSE k.status END INTO new_status\n    FROM comms_conversations k WHERE k.id = keep_id;\n    UPDATE comms_messages SET conversation_id = keep_id WHERE conversation_id = ANY(others);\n    UPDATE comms_conversations c SET\n      status = new_status,\n      closed_at = CASE WHEN new_status = 'done' THEN c.closed_at ELSE NULL END,\n      order_id = COALESCE(c.order_id, o.order_id), order_source = COALESCE(c.order_source, o.order_source), order_json = COALESCE(c.order_json, o.order_json),\n      updated_at = now()\n    FROM (SELECT order_id, order_source, order_json FROM comms_conversations WHERE id = ANY(others) AND order_id IS NOT NULL ORDER BY last_message_at DESC LIMIT 1) o\n    WHERE c.id = keep_id;\n    UPDATE comms_conversations SET status = new_status, closed_at = CASE WHEN new_status = 'done' THEN closed_at ELSE NULL END, updated_at = now()\n    WHERE id = keep_id AND NOT EXISTS (SELECT 1 FROM comms_conversations x WHERE x.id = ANY(others) AND x.order_id IS NOT NULL);\n    -- remember the folded tickets' Gmail threads so later messages / history scans attach to the kept ticket instead of recreating them\n    UPDATE comms_thread_aliases SET conversation_id = keep_id WHERE conversation_id = ANY(others);\n    INSERT INTO comms_thread_aliases (gmail_thread_id, conversation_id)\n      SELECT gmail_thread_id, keep_id FROM comms_conversations WHERE id = ANY(others) AND gmail_thread_id IS NOT NULL\n      ON CONFLICT (gmail_thread_id) DO UPDATE SET conversation_id = EXCLUDED.conversation_id;\n    DELETE FROM comms_conversations WHERE id = ANY(others);\n  END LOOP;\nEND $$;",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000027",
+      "id": "00000000-0000-4000-8000-000000000028",
       "name": "Merge same-email tickets",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -589,7 +613,7 @@
         "query": "SELECT COALESCE(jsonb_agg(t ORDER BY t.last_message_at DESC), '[]'::jsonb) AS conversations,\n       (SELECT count(*) FROM comms_conversations WHERE status = 'history') AS history_total\nFROM (\n  SELECT c.id, c.customer_name, c.customer_email, c.subject, c.status, c.draft_kind, c.order_id, c.order_source,\n         c.recommended_action, c.last_message_at, c.closed_at, c.final_action,\n         (SELECT left(m.body, 160) FROM comms_messages m WHERE m.conversation_id = c.id AND m.direction = 'in' ORDER BY m.sent_at DESC, m.id DESC LIMIT 1) AS snippet\n  FROM comms_conversations c\n  WHERE c.status IN ('inbound', 'needs_order_id', 'processing') OR (c.status = 'done' AND c.closed_at > now() - interval '14 days')\n  ORDER BY c.last_message_at DESC\n  LIMIT 300\n) t;",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000028",
+      "id": "00000000-0000-4000-8000-000000000029",
       "name": "Load board",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -611,7 +635,7 @@
         "responseBody": "={{ $json }}",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000029",
+      "id": "00000000-0000-4000-8000-000000000030",
       "name": "Respond board",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -628,7 +652,7 @@
           "queryReplacement": "={{ [$json.body.id] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000030",
+      "id": "00000000-0000-4000-8000-000000000031",
       "name": "Load conversation",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -650,7 +674,7 @@
         "responseBody": "={{ $json }}",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000031",
+      "id": "00000000-0000-4000-8000-000000000032",
       "name": "Respond conversation",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -667,7 +691,7 @@
           "queryReplacement": "={{ [$json.body.id, $json.body.reply, $json.body.chosen] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000032",
+      "id": "00000000-0000-4000-8000-000000000033",
       "name": "Load for send",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -686,9 +710,9 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// ---- STAGE MACHINE: the single place that decides how a ticket moves between stages -------------------\n// Stages: inbound -> needs_order_id -> processing -> done   (+ history for old emails).\n// Every status change in this workflow goes through advance(); anything not listed here is refused.\nconst STAGES = ['inbound', 'needs_order_id', 'processing', 'done', 'history'];\nconst ACTIONS = ['replacement', 'refund', 'return'];\nconst OPEN = ['inbound', 'needs_order_id', 'processing'];\nconst RULES = {\n  // the AI drafted a reply for a ticket whose order was found / not found\n  draft_matched:   { from: STAGES, to: () => 'processing' },\n  draft_unmatched: { from: STAGES, to: (c) => (c.current === 'needs_order_id' || c.current === 'processing' ? c.current : 'inbound') },\n  // you sent an email\n  clarification_sent: { from: ['inbound', 'needs_order_id'], to: () => 'needs_order_id' },\n  action_sent:        { from: ['processing'], to: () => 'processing' },   // replacement / refund / return: stays until Amazon confirms\n  reply_sent:         { from: OPEN, to: (c) => c.current },               // plain reply: stage unchanged\n  // closing\n  close_without_reply: { from: OPEN, to: () => 'done',\n    guard: (c) => !ACTIONS.includes(c.final_action) || 'A ' + c.final_action + ' is still pending: it only reaches Done once Amazon confirms it.' },\n  amazon_confirmed:    { from: ['processing'], to: () => 'done',\n    guard: (c) => (ACTIONS.includes(c.final_action) && c.confirmed === true) || 'No successful Amazon response for this ticket.' },\n};\nfunction advance(current, event, ctx = {}) {\n  const cur = current || 'inbound', r = RULES[event];\n  if (!r) return { ok: false, from: cur, to: cur, event, reason: 'Unknown event ' + event };\n  if (!r.from.includes(cur)) return { ok: false, from: cur, to: cur, event, reason: event + ' is not allowed from ' + cur };\n  if (r.guard) { const g = r.guard(Object.assign({}, ctx, { current: cur })); if (g !== true) return { ok: false, from: cur, to: cur, event, reason: g }; }\n  return { ok: true, from: cur, to: r.to(Object.assign({}, ctx, { current: cur })), event };\n}\n// ----------------------------------------------------------------------------------------------------\n\nconst j = $input.first().json;\nconst event = j.chosen === 'clarification' ? 'clarification_sent' : ACTIONS.includes(j.chosen) ? 'action_sent' : 'reply_sent';\nconst r = advance(j.current_status, event, { final_action: j.final_action });\nreturn [{ json: Object.assign({}, j, { ok: r.ok, event: r.event, from_stage: r.from, to_stage: r.to, reason: r.reason || null }) }];"
+        "jsCode": "// ---- STAGE MACHINE: the single place that decides how a ticket moves between stages -------------------\n// Stages: inbound -> needs_order_id -> processing -> done   (+ history for old emails).\n// Every status change in this workflow goes through advance(); anything not listed here is refused.\nconst STAGES = ['inbound', 'needs_order_id', 'processing', 'done', 'history'];\nconst ACTIONS = ['replacement', 'refund', 'return'];\nconst OPEN = ['inbound', 'needs_order_id', 'processing'];\nconst RULES = {\n  // the AI drafted a reply for a ticket whose order was found / not found\n  draft_matched:   { from: STAGES, to: () => 'processing' },\n  draft_unmatched: { from: STAGES, to: (c) => (c.current === 'needs_order_id' || c.current === 'processing' ? c.current : 'inbound') },\n  // you sent an email\n  clarification_sent: { from: ['inbound', 'needs_order_id'], to: () => 'needs_order_id' },\n  action_sent:        { from: ['processing'], to: () => 'processing' },   // replacement / refund / return: stays until Amazon confirms\n  reply_sent:         { from: OPEN, to: (c) => c.current },               // plain reply: stage unchanged\n  // the panel buttons \"Start refund\" / \"Create MCF replacement\": this (not an email) starts the wait for Amazon\n  action_started: { from: ['processing'], to: () => 'processing',\n    guard: (c) => !ACTIONS.slice(0, 2).includes(c.kind) ? 'Unknown action ' + c.kind\n      : c.action_started_at ? 'A ' + c.final_action + ' was already started for this ticket.' : true },\n  // closing\n  close_without_reply: { from: OPEN, to: () => 'done',\n    guard: (c) => !ACTIONS.includes(c.final_action) || 'A ' + c.final_action + ' is still pending: it only reaches Done once Amazon confirms it.' },\n  amazon_confirmed:    { from: ['processing'], to: () => 'done',\n    guard: (c) => (ACTIONS.includes(c.final_action) && c.confirmed === true) || 'No successful Amazon response for this ticket.' },\n};\nfunction advance(current, event, ctx = {}) {\n  const cur = current || 'inbound', r = RULES[event];\n  if (!r) return { ok: false, from: cur, to: cur, event, reason: 'Unknown event ' + event };\n  if (!r.from.includes(cur)) return { ok: false, from: cur, to: cur, event, reason: event + ' is not allowed from ' + cur };\n  if (r.guard) { const g = r.guard(Object.assign({}, ctx, { current: cur })); if (g !== true) return { ok: false, from: cur, to: cur, event, reason: g }; }\n  return { ok: true, from: cur, to: r.to(Object.assign({}, ctx, { current: cur })), event };\n}\n// ----------------------------------------------------------------------------------------------------\n\nconst j = $input.first().json;\nconst event = j.chosen === 'clarification' ? 'clarification_sent' : ACTIONS.includes(j.chosen) ? 'action_sent' : 'reply_sent';\nconst r = advance(j.current_status, event, { final_action: j.final_action });\nreturn [{ json: Object.assign({}, j, { ok: r.ok, event: r.event, from_stage: r.from, to_stage: r.to, reason: r.reason || null }) }];"
       },
-      "id": "00000000-0000-4000-8000-000000000033",
+      "id": "00000000-0000-4000-8000-000000000034",
       "name": "Stage check (send)",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -708,7 +732,7 @@
           },
           "conditions": [
             {
-              "id": "00000000-0000-4000-8000-000000000034",
+              "id": "00000000-0000-4000-8000-000000000035",
               "leftValue": "={{ $json.ok === true }}",
               "rightValue": "",
               "operator": {
@@ -722,7 +746,7 @@
         },
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000035",
+      "id": "00000000-0000-4000-8000-000000000036",
       "name": "Stage allowed? (send)",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
@@ -745,7 +769,7 @@
           "appendAttribution": false
         }
       },
-      "id": "00000000-0000-4000-8000-000000000036",
+      "id": "00000000-0000-4000-8000-000000000037",
       "name": "Send email",
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
@@ -763,12 +787,12 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "WITH p AS (SELECT $1::jsonb AS j),\nm AS (\n  INSERT INTO comms_messages (conversation_id, gmail_message_id, direction, body)\n  SELECT (p.j->>'id')::int, p.j->>'message_id', 'out', p.j->>'reply' FROM p\n  ON CONFLICT (gmail_message_id) DO NOTHING\n  RETURNING id\n),\nu AS (\n  UPDATE comms_conversations c SET\n    status = p.j->>'to_stage',\n    final_action = CASE WHEN p.j->>'chosen' IN ('replacement', 'refund', 'return', 'clarification') THEN p.j->>'chosen' ELSE COALESCE(c.final_action, 'reply') END,\n    final_reply = p.j->>'reply',\n    -- a new refund / replacement / return starts a fresh wait for Amazon's confirmation\n    action_sent_at = CASE WHEN p.j->>'event' = 'action_sent' THEN now() ELSE c.action_sent_at END,\n    confirmation = CASE WHEN p.j->>'event' = 'action_sent' THEN NULL ELSE c.confirmation END,\n    confirmed_at = CASE WHEN p.j->>'event' = 'action_sent' THEN NULL ELSE c.confirmed_at END,\n    draft_kind = NULL, drafts = NULL, recommended_action = NULL, ai_reasoning = NULL,\n    closed_at = NULL,\n    last_message_at = now(), updated_at = now()\n  FROM p\n  WHERE c.id = (p.j->>'id')::int\n  RETURNING c.id, c.status\n),\nl AS (\n  INSERT INTO comms_stage_log (conversation_id, from_status, to_status, event, detail)\n  SELECT u.id, p.j->>'from_stage', u.status, p.j->>'event', p.j->>'chosen' FROM u, p\n)\nSELECT id, status FROM u;",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\nm AS (\n  INSERT INTO comms_messages (conversation_id, gmail_message_id, direction, body)\n  SELECT (p.j->>'id')::int, p.j->>'message_id', 'out', p.j->>'reply' FROM p\n  ON CONFLICT (gmail_message_id) DO NOTHING\n  RETURNING id\n),\nu AS (\n  UPDATE comms_conversations c SET\n    status = p.j->>'to_stage',\n    -- an email never starts a refund / replacement: only the panel buttons do (action_started)\n    final_action = CASE WHEN p.j->>'chosen' = 'clarification' THEN 'clarification' ELSE COALESCE(c.final_action, 'reply') END,\n    final_reply = p.j->>'reply',\n    draft_kind = NULL, drafts = NULL, recommended_action = NULL, ai_reasoning = NULL,\n    closed_at = NULL,\n    last_message_at = now(), updated_at = now()\n  FROM p\n  WHERE c.id = (p.j->>'id')::int\n  RETURNING c.id, c.status\n),\nl AS (\n  INSERT INTO comms_stage_log (conversation_id, from_status, to_status, event, detail)\n  SELECT u.id, p.j->>'from_stage', u.status, p.j->>'event', p.j->>'chosen' FROM u, p\n)\nSELECT id, status FROM u;",
         "options": {
           "queryReplacement": "={{ [JSON.stringify({id: $('Stage check (send)').item.json.id, reply: $('Stage check (send)').item.json.reply, chosen: $('Stage check (send)').item.json.chosen, event: $('Stage check (send)').item.json.event, from_stage: $('Stage check (send)').item.json.from_stage, to_stage: $('Stage check (send)').item.json.to_stage, message_id: $json.id})] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000037",
+      "id": "00000000-0000-4000-8000-000000000038",
       "name": "Mark sent",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -790,7 +814,7 @@
         "responseBody": "={{ $json }}",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000038",
+      "id": "00000000-0000-4000-8000-000000000039",
       "name": "Respond sent",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -807,7 +831,7 @@
           "responseCode": 409
         }
       },
-      "id": "00000000-0000-4000-8000-000000000039",
+      "id": "00000000-0000-4000-8000-000000000040",
       "name": "Respond blocked (send)",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -824,7 +848,7 @@
           "queryReplacement": "={{ [JSON.stringify({id: $json.body.id, ...($json.body.order_id !== undefined ? {order_id: $json.body.order_id} : {})})] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000040",
+      "id": "00000000-0000-4000-8000-000000000041",
       "name": "Load for redraft",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -845,7 +869,7 @@
         "mode": "runOnceForAllItems",
         "jsCode": "// Redraft path: build lookup candidates from the order ID typed in the app, or else from the saved thread text.\nconst oid = String($json.order_id || '').trim();\nlet amazon_ids = [], shopify_nums = [], manual_order_id = oid || null;\nif (oid) {\n  if (/^\\d{3}-\\d{7}-\\d{7}$/.test(oid)) amazon_ids = [oid]; else shopify_nums = [oid.replace(/^#/, '')];\n} else {\n  const hay = String($json.thread_text || '');\n  amazon_ids = [...new Set(hay.match(/\\b\\d{3}-\\d{7}-\\d{7}\\b/g) || [])];\n  const nums = new Set();\n  for (const m of hay.matchAll(/#\\s?(\\d{4,7})\\b/g)) nums.add(m[1]);\n  for (const m of hay.matchAll(/\\b(?:order|pedido|bestellung|commande|ordine)\\b\\D{0,14}(\\d{4,7})\\b/gi)) nums.add(m[1]);\n  shopify_nums = [...nums];\n}\nreturn [{ json: { conversation_id: $json.conversation_id, prior_status: $json.prior_status, manual_order_id, amazon_ids, shopify_nums } }];\n"
       },
-      "id": "00000000-0000-4000-8000-000000000041",
+      "id": "00000000-0000-4000-8000-000000000042",
       "name": "Order candidates",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -862,7 +886,7 @@
           "queryReplacement": "={{ [JSON.stringify({conversation_id: $json.conversation_id, prior_status: $json.prior_status, manual_order_id: $json.manual_order_id || null, amazon_ids: $json.amazon_ids || [], shopify_nums: $json.shopify_nums || []})] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000042",
+      "id": "00000000-0000-4000-8000-000000000043",
       "name": "Lookup thread (redraft)",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -886,7 +910,7 @@
           "queryReplacement": "={{ [JSON.stringify({amazon_ids: $json.amazon_ids || [], shopify_nums: $json.shopify_nums || [], saved_order_id: $json.saved_order_id || null})] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000043",
+      "id": "00000000-0000-4000-8000-000000000044",
       "name": "Lookup order (redraft)",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -906,9 +930,9 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// ---- STAGE MACHINE: the single place that decides how a ticket moves between stages -------------------\n// Stages: inbound -> needs_order_id -> processing -> done   (+ history for old emails).\n// Every status change in this workflow goes through advance(); anything not listed here is refused.\nconst STAGES = ['inbound', 'needs_order_id', 'processing', 'done', 'history'];\nconst ACTIONS = ['replacement', 'refund', 'return'];\nconst OPEN = ['inbound', 'needs_order_id', 'processing'];\nconst RULES = {\n  // the AI drafted a reply for a ticket whose order was found / not found\n  draft_matched:   { from: STAGES, to: () => 'processing' },\n  draft_unmatched: { from: STAGES, to: (c) => (c.current === 'needs_order_id' || c.current === 'processing' ? c.current : 'inbound') },\n  // you sent an email\n  clarification_sent: { from: ['inbound', 'needs_order_id'], to: () => 'needs_order_id' },\n  action_sent:        { from: ['processing'], to: () => 'processing' },   // replacement / refund / return: stays until Amazon confirms\n  reply_sent:         { from: OPEN, to: (c) => c.current },               // plain reply: stage unchanged\n  // closing\n  close_without_reply: { from: OPEN, to: () => 'done',\n    guard: (c) => !ACTIONS.includes(c.final_action) || 'A ' + c.final_action + ' is still pending: it only reaches Done once Amazon confirms it.' },\n  amazon_confirmed:    { from: ['processing'], to: () => 'done',\n    guard: (c) => (ACTIONS.includes(c.final_action) && c.confirmed === true) || 'No successful Amazon response for this ticket.' },\n};\nfunction advance(current, event, ctx = {}) {\n  const cur = current || 'inbound', r = RULES[event];\n  if (!r) return { ok: false, from: cur, to: cur, event, reason: 'Unknown event ' + event };\n  if (!r.from.includes(cur)) return { ok: false, from: cur, to: cur, event, reason: event + ' is not allowed from ' + cur };\n  if (r.guard) { const g = r.guard(Object.assign({}, ctx, { current: cur })); if (g !== true) return { ok: false, from: cur, to: cur, event, reason: g }; }\n  return { ok: true, from: cur, to: r.to(Object.assign({}, ctx, { current: cur })), event };\n}\n// ----------------------------------------------------------------------------------------------------\n// ---- EDIT ME: brand + policy the AI should follow --------------------------------------------\nconst BRAND = 'Gritty Blenders';\nconst POLICY = [\n  'Damaged, defective or wrong item: prefer a free replacement; offer a refund if the customer clearly prefers it.',\n  'Lost in transit / not delivered: free replacement (or refund if they ask), no need for the customer to wait longer.',\n  'Does not fit / changed their mind: return for a refund, we send the return instructions.',\n  'Always put the customer first: be warm, take ownership, never blame the customer, never argue.',\n].join('\\n');\n// -----------------------------------------------------------------------------------------------\n\nconst t = $('Lookup thread (redraft)').item.json;          // email thread (comms database)\nconst r = Object.assign({}, t, $json);        // + order data (finance database)\nconst amazon = r.amazon;\nconst shopify = r.shopify;\nconst found = !!(amazon || shopify);\nconst manual = !found && !!r.manual_order_id;\nconst mode = found || manual ? 'proposal' : 'clarification';\n\nconst st = advance(r.prior_status, mode === 'proposal' ? 'draft_matched' : 'draft_unmatched', { final_action: r.final_action });\nconst status = st.to;\n\nlet order_id = null, order_source = null, order_json = null;\nif (amazon) { order_id = amazon.order_id; order_source = 'amazon'; order_json = { amazon: { order: amazon.order_row, lines: amazon.lines, returns: amazon.returns } }; }\nelse if (shopify) { order_id = shopify.order_id; order_source = 'shopify'; order_json = { shopify: { order: shopify.order_row, lines: shopify.lines, fulfilment: shopify.mcf_row } }; }\nelse if (manual) { order_id = r.manual_order_id; order_source = 'manual'; order_json = { note: 'Order ID given by the agent, not found in the orders database.' }; }\n\nconst thread = (r.messages || []).map((m) => (m.direction === 'in' ? 'CUSTOMER' : 'US') + ': ' + m.body).join('\\n\\n---\\n\\n').slice(-7000);\nconst orderText = order_json ? JSON.stringify(order_json).slice(0, 6000) : 'none';\n\nlet system, user;\nif (mode === 'proposal') {\n  system = 'You are the customer support lead at ' + BRAND + '. You write replies to customers on behalf of the owner, who reviews every message before it is sent.\\n' +\n    'Customer first: warm, human, brief, take ownership, one short apology at most, a concrete next step. Never blame the customer. Never invent facts, tracking numbers, dates or amounts that are not in the order data.\\n' +\n    'Reply in the same language the customer wrote in. Plain text only, no markdown. Sign off as \"The ' + BRAND + ' team\" (translated if needed).\\n\\n' +\n    'Guidelines:\\n' + POLICY + '\\n\\n' +\n    'Return ONLY a valid JSON object, no prose, with exactly these keys:\\n' +\n    '{\"recommended\":\"replacement\"|\"refund\"|\"return\",\"reasoning\":\"1-2 sentences for the owner on why\",\"drafts\":{\"replacement\":\"full reply that offers a free replacement\",\"refund\":\"full reply that issues a refund\",\"return\":\"full reply that starts a return and explains the next step\"}}\\n' +\n    'All three drafts must be complete, ready-to-send emails that fit the customer\\'s actual problem.';\n  user = 'Customer: ' + r.customer_name + '\\nSubject: ' + r.subject + '\\n\\nOrder data (may be partial):\\n' + orderText + '\\n\\nConversation so far:\\n' + thread;\n} else {\n  system = 'You write short, friendly customer emails for ' + BRAND + '. The owner reviews each one before sending.\\n' +\n    'Task: we cannot find the customer\\'s order. Ask them for their order ID (Amazon order number like 123-1234567-1234567, or Shopify order number like #1234). ' +\n    'Mention where to find it (confirmation email / Amazon \"Your Orders\"). If they already gave a number we could not match, say we could not find it and ask them to double-check. ' +\n    'Reassure them we will sort it out as soon as we have it. Same language as the customer. Plain text, no markdown. Sign off as \"The ' + BRAND + ' team\".\\n' +\n    'Return ONLY a JSON object: {\"clarification\":\"the full email\"}';\n  const mentioned = [...(r.amazon_ids || []), ...(r.shopify_nums || [])];\n  user = 'Customer: ' + r.customer_name + '\\nSubject: ' + r.subject + '\\nNumbers they mentioned that we could not match: ' + (mentioned.length ? mentioned.join(', ') : 'none') + '\\n\\nConversation so far:\\n' + thread;\n}\n\nreturn [{\n  json: {\n    conversation_id: r.conversation_id,\n    status, stage_event: st.event, stage_from: st.from, mode, order_id, order_source, order_json,\n    system, user,\n  },\n}];\n"
+        "jsCode": "// ---- STAGE MACHINE: the single place that decides how a ticket moves between stages -------------------\n// Stages: inbound -> needs_order_id -> processing -> done   (+ history for old emails).\n// Every status change in this workflow goes through advance(); anything not listed here is refused.\nconst STAGES = ['inbound', 'needs_order_id', 'processing', 'done', 'history'];\nconst ACTIONS = ['replacement', 'refund', 'return'];\nconst OPEN = ['inbound', 'needs_order_id', 'processing'];\nconst RULES = {\n  // the AI drafted a reply for a ticket whose order was found / not found\n  draft_matched:   { from: STAGES, to: () => 'processing' },\n  draft_unmatched: { from: STAGES, to: (c) => (c.current === 'needs_order_id' || c.current === 'processing' ? c.current : 'inbound') },\n  // you sent an email\n  clarification_sent: { from: ['inbound', 'needs_order_id'], to: () => 'needs_order_id' },\n  action_sent:        { from: ['processing'], to: () => 'processing' },   // replacement / refund / return: stays until Amazon confirms\n  reply_sent:         { from: OPEN, to: (c) => c.current },               // plain reply: stage unchanged\n  // the panel buttons \"Start refund\" / \"Create MCF replacement\": this (not an email) starts the wait for Amazon\n  action_started: { from: ['processing'], to: () => 'processing',\n    guard: (c) => !ACTIONS.slice(0, 2).includes(c.kind) ? 'Unknown action ' + c.kind\n      : c.action_started_at ? 'A ' + c.final_action + ' was already started for this ticket.' : true },\n  // closing\n  close_without_reply: { from: OPEN, to: () => 'done',\n    guard: (c) => !ACTIONS.includes(c.final_action) || 'A ' + c.final_action + ' is still pending: it only reaches Done once Amazon confirms it.' },\n  amazon_confirmed:    { from: ['processing'], to: () => 'done',\n    guard: (c) => (ACTIONS.includes(c.final_action) && c.confirmed === true) || 'No successful Amazon response for this ticket.' },\n};\nfunction advance(current, event, ctx = {}) {\n  const cur = current || 'inbound', r = RULES[event];\n  if (!r) return { ok: false, from: cur, to: cur, event, reason: 'Unknown event ' + event };\n  if (!r.from.includes(cur)) return { ok: false, from: cur, to: cur, event, reason: event + ' is not allowed from ' + cur };\n  if (r.guard) { const g = r.guard(Object.assign({}, ctx, { current: cur })); if (g !== true) return { ok: false, from: cur, to: cur, event, reason: g }; }\n  return { ok: true, from: cur, to: r.to(Object.assign({}, ctx, { current: cur })), event };\n}\n// ----------------------------------------------------------------------------------------------------\n// ---- EDIT ME: brand + policy the AI should follow --------------------------------------------\nconst BRAND = 'Gritty Blenders';\nconst POLICY = [\n  'Damaged, defective or wrong item: prefer a free replacement; offer a refund if the customer clearly prefers it.',\n  'Lost in transit / not delivered: free replacement (or refund if they ask), no need for the customer to wait longer.',\n  'Does not fit / changed their mind: return for a refund, we send the return instructions.',\n  'Always put the customer first: be warm, take ownership, never blame the customer, never argue.',\n].join('\\n');\n// -----------------------------------------------------------------------------------------------\n\nconst t = $('Lookup thread (redraft)').item.json;          // email thread (comms database)\nconst r = Object.assign({}, t, $json);        // + order data (finance database)\nconst amazon = r.amazon;\nconst shopify = r.shopify;\nconst found = !!(amazon || shopify);\nconst manual = !found && !!r.manual_order_id;\nconst mode = found || manual ? 'proposal' : 'clarification';\n\nconst st = advance(r.prior_status, mode === 'proposal' ? 'draft_matched' : 'draft_unmatched', { final_action: r.final_action });\nconst status = st.to;\n\nlet order_id = null, order_source = null, order_json = null;\nif (amazon) { order_id = amazon.order_id; order_source = 'amazon'; order_json = { amazon: { order: amazon.order_row, lines: amazon.lines, returns: amazon.returns } }; }\nelse if (shopify) { order_id = shopify.order_id; order_source = 'shopify'; order_json = { shopify: { order: shopify.order_row, lines: shopify.lines, fulfilment: shopify.mcf_row } }; }\nelse if (manual) { order_id = r.manual_order_id; order_source = 'manual'; order_json = { note: 'Order ID given by the agent, not found in the orders database.' }; }\n\nconst thread = (r.messages || []).map((m) => (m.direction === 'in' ? 'CUSTOMER' : 'US') + ': ' + m.body).join('\\n\\n---\\n\\n').slice(-7000);\nconst orderText = order_json ? JSON.stringify(order_json).slice(0, 6000) : 'none';\n\nlet system, user;\nif (mode === 'proposal') {\n  system = 'You are the customer support lead at ' + BRAND + '. You write replies to customers on behalf of the owner, who reviews every message before it is sent.\\n' +\n    'Customer first: warm, human, brief, take ownership, one short apology at most, a concrete next step. Never blame the customer. Never invent facts, tracking numbers, dates or amounts that are not in the order data.\\n' +\n    'Reply in the same language the customer wrote in. Plain text only, no markdown. Sign off as \"The ' + BRAND + ' team\" (translated if needed).\\n\\n' +\n    'Guidelines:\\n' + POLICY + '\\n\\n' +\n    'Return ONLY a valid JSON object, no prose, with exactly these keys:\\n' +\n    '{\"recommended\":\"replacement\"|\"refund\"|\"return\",\"reasoning\":\"1-2 sentences for the owner on why\",\"drafts\":{\"replacement\":\"full reply that offers a free replacement\",\"refund\":\"full reply that issues a refund\",\"return\":\"full reply that starts a return and explains the next step\"}}\\n' +\n    'All three drafts must be complete, ready-to-send emails that fit the customer\\'s actual problem.';\n  user = 'Customer: ' + r.customer_name + '\\nSubject: ' + r.subject + '\\n\\nOrder data (may be partial):\\n' + orderText + '\\n\\nConversation so far:\\n' + thread;\n} else {\n  system = 'You write short, friendly customer emails for ' + BRAND + '. The owner reviews each one before sending.\\n' +\n    'Task: we cannot find the customer\\'s order. Ask them for their order ID (Amazon order number like 123-1234567-1234567, or Shopify order number like #1234). ' +\n    'Mention where to find it (confirmation email / Amazon \"Your Orders\"). If they already gave a number we could not match, say we could not find it and ask them to double-check. ' +\n    'Reassure them we will sort it out as soon as we have it. Same language as the customer. Plain text, no markdown. Sign off as \"The ' + BRAND + ' team\".\\n' +\n    'Return ONLY a JSON object: {\"clarification\":\"the full email\"}';\n  const mentioned = [...(r.amazon_ids || []), ...(r.shopify_nums || [])];\n  user = 'Customer: ' + r.customer_name + '\\nSubject: ' + r.subject + '\\nNumbers they mentioned that we could not match: ' + (mentioned.length ? mentioned.join(', ') : 'none') + '\\n\\nConversation so far:\\n' + thread;\n}\n\nreturn [{\n  json: {\n    conversation_id: r.conversation_id,\n    status, stage_event: st.event, stage_from: st.from, mode, order_id, order_source, order_json,\n    system, user,\n  },\n}];\n"
       },
-      "id": "00000000-0000-4000-8000-000000000044",
+      "id": "00000000-0000-4000-8000-000000000045",
       "name": "Build prompt (redraft)",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -927,7 +951,7 @@
           "maxIterations": 3
         }
       },
-      "id": "00000000-0000-4000-8000-000000000045",
+      "id": "00000000-0000-4000-8000-000000000046",
       "name": "AI draft (redraft)",
       "type": "@n8n/n8n-nodes-langchain.agent",
       "typeVersion": 1.7,
@@ -953,7 +977,7 @@
           "responseFormat": "json_object"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000046",
+      "id": "00000000-0000-4000-8000-000000000047",
       "name": "OpenAI model (redraft)",
       "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
       "typeVersion": 1.2,
@@ -973,7 +997,7 @@
         "mode": "runOnceForAllItems",
         "jsCode": "// Turn the LLM text into the update payload. Never throws: on failure the card still appears with an empty draft.\nconst ctx = $('Build prompt (redraft)').item.json;\nconst text = String($json.output || $json.text || ($json.content && $json.content[0] && $json.content[0].text) || '');\nlet parsed = null;\ntry {\n  const m = text.replace(/```json|```/g, '').match(/\\{[\\s\\S]*\\}/);\n  parsed = m ? JSON.parse(m[0]) : null;\n} catch (e) { parsed = null; }\n\nconst ok = !!parsed;\nlet drafts, recommended, reasoning;\nif (ctx.mode === 'proposal') {\n  const d = (ok && parsed.drafts) || {};\n  drafts = { replacement: d.replacement || '', refund: d.refund || '', return: d.return || '' };\n  recommended = ['replacement', 'refund', 'return'].includes(ok && parsed.recommended) ? parsed.recommended : 'replacement';\n  reasoning = ok ? (parsed.reasoning || '') : 'AI draft failed. Write the reply manually or tap Redraft.';\n} else {\n  drafts = { clarification: (ok && parsed.clarification) || '' };\n  recommended = 'clarification';\n  reasoning = ok ? 'We could not match an order. Ask the customer for their order ID.' : 'AI draft failed. Write the reply manually or tap Redraft.';\n}\n\nreturn [{\n  json: {\n    conversation_id: ctx.conversation_id,\n    status: ctx.status,\n    stage_event: ctx.stage_event,\n    stage_from: ctx.stage_from,\n    draft_kind: ctx.mode,\n    order_id: ctx.order_id,\n    order_source: ctx.order_source,\n    order_json: ctx.order_json,\n    recommended,\n    reasoning,\n    drafts,\n  },\n}];\n"
       },
-      "id": "00000000-0000-4000-8000-000000000047",
+      "id": "00000000-0000-4000-8000-000000000048",
       "name": "Parse AI draft (redraft)",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -990,7 +1014,7 @@
           "queryReplacement": "={{ [JSON.stringify($json)] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000048",
+      "id": "00000000-0000-4000-8000-000000000049",
       "name": "Save draft (redraft)",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -1012,7 +1036,7 @@
         "responseBody": "={{ $json }}",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000049",
+      "id": "00000000-0000-4000-8000-000000000050",
       "name": "Respond draft ready",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -1029,7 +1053,7 @@
           "queryReplacement": "={{ [$json.body.id] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000050",
+      "id": "00000000-0000-4000-8000-000000000051",
       "name": "Load ticket",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -1048,9 +1072,9 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// ---- STAGE MACHINE: the single place that decides how a ticket moves between stages -------------------\n// Stages: inbound -> needs_order_id -> processing -> done   (+ history for old emails).\n// Every status change in this workflow goes through advance(); anything not listed here is refused.\nconst STAGES = ['inbound', 'needs_order_id', 'processing', 'done', 'history'];\nconst ACTIONS = ['replacement', 'refund', 'return'];\nconst OPEN = ['inbound', 'needs_order_id', 'processing'];\nconst RULES = {\n  // the AI drafted a reply for a ticket whose order was found / not found\n  draft_matched:   { from: STAGES, to: () => 'processing' },\n  draft_unmatched: { from: STAGES, to: (c) => (c.current === 'needs_order_id' || c.current === 'processing' ? c.current : 'inbound') },\n  // you sent an email\n  clarification_sent: { from: ['inbound', 'needs_order_id'], to: () => 'needs_order_id' },\n  action_sent:        { from: ['processing'], to: () => 'processing' },   // replacement / refund / return: stays until Amazon confirms\n  reply_sent:         { from: OPEN, to: (c) => c.current },               // plain reply: stage unchanged\n  // closing\n  close_without_reply: { from: OPEN, to: () => 'done',\n    guard: (c) => !ACTIONS.includes(c.final_action) || 'A ' + c.final_action + ' is still pending: it only reaches Done once Amazon confirms it.' },\n  amazon_confirmed:    { from: ['processing'], to: () => 'done',\n    guard: (c) => (ACTIONS.includes(c.final_action) && c.confirmed === true) || 'No successful Amazon response for this ticket.' },\n};\nfunction advance(current, event, ctx = {}) {\n  const cur = current || 'inbound', r = RULES[event];\n  if (!r) return { ok: false, from: cur, to: cur, event, reason: 'Unknown event ' + event };\n  if (!r.from.includes(cur)) return { ok: false, from: cur, to: cur, event, reason: event + ' is not allowed from ' + cur };\n  if (r.guard) { const g = r.guard(Object.assign({}, ctx, { current: cur })); if (g !== true) return { ok: false, from: cur, to: cur, event, reason: g }; }\n  return { ok: true, from: cur, to: r.to(Object.assign({}, ctx, { current: cur })), event };\n}\n// ----------------------------------------------------------------------------------------------------\n\nconst j = $input.first().json;\nconst r = advance(j.current_status, 'close_without_reply', { final_action: j.final_action });\nreturn [{ json: Object.assign({}, j, { ok: r.ok, event: r.event, from_stage: r.from, to_stage: r.to, reason: r.reason || null }) }];"
+        "jsCode": "// ---- STAGE MACHINE: the single place that decides how a ticket moves between stages -------------------\n// Stages: inbound -> needs_order_id -> processing -> done   (+ history for old emails).\n// Every status change in this workflow goes through advance(); anything not listed here is refused.\nconst STAGES = ['inbound', 'needs_order_id', 'processing', 'done', 'history'];\nconst ACTIONS = ['replacement', 'refund', 'return'];\nconst OPEN = ['inbound', 'needs_order_id', 'processing'];\nconst RULES = {\n  // the AI drafted a reply for a ticket whose order was found / not found\n  draft_matched:   { from: STAGES, to: () => 'processing' },\n  draft_unmatched: { from: STAGES, to: (c) => (c.current === 'needs_order_id' || c.current === 'processing' ? c.current : 'inbound') },\n  // you sent an email\n  clarification_sent: { from: ['inbound', 'needs_order_id'], to: () => 'needs_order_id' },\n  action_sent:        { from: ['processing'], to: () => 'processing' },   // replacement / refund / return: stays until Amazon confirms\n  reply_sent:         { from: OPEN, to: (c) => c.current },               // plain reply: stage unchanged\n  // the panel buttons \"Start refund\" / \"Create MCF replacement\": this (not an email) starts the wait for Amazon\n  action_started: { from: ['processing'], to: () => 'processing',\n    guard: (c) => !ACTIONS.slice(0, 2).includes(c.kind) ? 'Unknown action ' + c.kind\n      : c.action_started_at ? 'A ' + c.final_action + ' was already started for this ticket.' : true },\n  // closing\n  close_without_reply: { from: OPEN, to: () => 'done',\n    guard: (c) => !ACTIONS.includes(c.final_action) || 'A ' + c.final_action + ' is still pending: it only reaches Done once Amazon confirms it.' },\n  amazon_confirmed:    { from: ['processing'], to: () => 'done',\n    guard: (c) => (ACTIONS.includes(c.final_action) && c.confirmed === true) || 'No successful Amazon response for this ticket.' },\n};\nfunction advance(current, event, ctx = {}) {\n  const cur = current || 'inbound', r = RULES[event];\n  if (!r) return { ok: false, from: cur, to: cur, event, reason: 'Unknown event ' + event };\n  if (!r.from.includes(cur)) return { ok: false, from: cur, to: cur, event, reason: event + ' is not allowed from ' + cur };\n  if (r.guard) { const g = r.guard(Object.assign({}, ctx, { current: cur })); if (g !== true) return { ok: false, from: cur, to: cur, event, reason: g }; }\n  return { ok: true, from: cur, to: r.to(Object.assign({}, ctx, { current: cur })), event };\n}\n// ----------------------------------------------------------------------------------------------------\n\nconst j = $input.first().json;\nconst r = advance(j.current_status, 'close_without_reply', { final_action: j.final_action });\nreturn [{ json: Object.assign({}, j, { ok: r.ok, event: r.event, from_stage: r.from, to_stage: r.to, reason: r.reason || null }) }];"
       },
-      "id": "00000000-0000-4000-8000-000000000051",
+      "id": "00000000-0000-4000-8000-000000000052",
       "name": "Stage check (close)",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -1070,7 +1094,7 @@
           },
           "conditions": [
             {
-              "id": "00000000-0000-4000-8000-000000000052",
+              "id": "00000000-0000-4000-8000-000000000053",
               "leftValue": "={{ $json.ok === true }}",
               "rightValue": "",
               "operator": {
@@ -1084,7 +1108,7 @@
         },
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000053",
+      "id": "00000000-0000-4000-8000-000000000054",
       "name": "Stage allowed? (close)",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
@@ -1101,7 +1125,7 @@
           "queryReplacement": "={{ [$json.id, $('App API').item.json.body.chosen || null, $json.from_stage] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000054",
+      "id": "00000000-0000-4000-8000-000000000055",
       "name": "Mark done",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -1123,7 +1147,7 @@
         "responseBody": "={{ $json }}",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000055",
+      "id": "00000000-0000-4000-8000-000000000056",
       "name": "Respond done",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -1140,7 +1164,7 @@
           "responseCode": 409
         }
       },
-      "id": "00000000-0000-4000-8000-000000000056",
+      "id": "00000000-0000-4000-8000-000000000057",
       "name": "Respond blocked (close)",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -1157,7 +1181,7 @@
           "queryReplacement": "={{ [$json.body.q || \"\", $json.body.offset || 0] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000057",
+      "id": "00000000-0000-4000-8000-000000000058",
       "name": "Load history",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -1179,7 +1203,7 @@
         "responseBody": "={{ $json }}",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000058",
+      "id": "00000000-0000-4000-8000-000000000059",
       "name": "Respond history",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -1196,7 +1220,7 @@
           "queryReplacement": "={{ [JSON.stringify({id: $json.body.id, with: $json.body.with || null})] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000059",
+      "id": "00000000-0000-4000-8000-000000000060",
       "name": "Merge: pick tickets",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -1220,7 +1244,7 @@
           "queryReplacement": "={{ [JSON.stringify({keep_id: $json.keep_id, other_ids: $json.other_ids, new_status: $json.new_status})] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000060",
+      "id": "00000000-0000-4000-8000-000000000061",
       "name": "Merge: move messages",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -1244,7 +1268,7 @@
           "queryReplacement": "={{ [JSON.stringify({keep_id: $('Merge: pick tickets').item.json.keep_id, other_ids: $('Merge: pick tickets').item.json.other_ids})] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000061",
+      "id": "00000000-0000-4000-8000-000000000062",
       "name": "Merge: delete folded",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -1266,7 +1290,7 @@
         "responseBody": "={{ {id: $('Merge: pick tickets').item.json.keep_id, merged: $('Merge: pick tickets').item.json.merged, messages: $('Merge: move messages').item.json.messages || 0} }}",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000062",
+      "id": "00000000-0000-4000-8000-000000000063",
       "name": "Respond merged",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -1283,7 +1307,7 @@
           "queryReplacement": "={{ [$json.body.id] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000063",
+      "id": "00000000-0000-4000-8000-000000000064",
       "name": "Related tickets",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -1305,7 +1329,7 @@
         "responseBody": "={{ $json }}",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000064",
+      "id": "00000000-0000-4000-8000-000000000065",
       "name": "Respond related",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -1322,7 +1346,7 @@
           "queryReplacement": "={{ [$json.body.id] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000065",
+      "id": "00000000-0000-4000-8000-000000000066",
       "name": "Merge candidates",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -1344,7 +1368,7 @@
         "responseBody": "={{ $json.result }}",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000066",
+      "id": "00000000-0000-4000-8000-000000000067",
       "name": "Respond candidates",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -1361,7 +1385,7 @@
           "queryReplacement": "={{ [$json.body.id] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000067",
+      "id": "00000000-0000-4000-8000-000000000068",
       "name": "Ticket order",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -1385,7 +1409,7 @@
           "queryReplacement": "={{ [JSON.stringify({order_id: $json.order_id || ''})] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000068",
+      "id": "00000000-0000-4000-8000-000000000069",
       "name": "Live order details",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
@@ -1408,7 +1432,7 @@
         "responseBody": "={{ $json.result || {found: false} }}",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000069",
+      "id": "00000000-0000-4000-8000-000000000070",
       "name": "Respond order",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
@@ -1419,18 +1443,305 @@
     },
     {
       "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, status AS current_status, final_action, order_id, order_source, action_sent_at, customer_name, customer_email\nFROM comms_conversations WHERE id = $1::int;",
+        "options": {
+          "queryReplacement": "={{ [$json.body.id] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000071",
+      "name": "Load ticket (act)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        700,
+        2140
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ceRrHjkZ8Wdk0UhT",
+          "name": "Postgres Comm"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT btrim(COALESCE($1::jsonb->>'order_id', '')) AS oid),\namz AS (SELECT o.* FROM amazon_orders o, p WHERE o.amazon_order_id = p.oid),\nshp AS (SELECT so.* FROM shopify_orders so, p WHERE so.shopify_order_number = ltrim(p.oid, '#') AND NOT EXISTS (SELECT 1 FROM amz) LIMIT 1)\nSELECT CASE\n  WHEN EXISTS (SELECT 1 FROM amz) THEN (SELECT jsonb_build_object('found', true, 'source', 'amazon', 'order_id', a.amazon_order_id, 'date', a.order_date,\n      'currency', a.currency, 'total', a.gross_revenue, 'refunded', a.total_refunded, 'status', a.status, 'ships_to', a.shipping_country,\n      'items', COALESCE((SELECT jsonb_agg(jsonb_build_object('asin', l.asin, 'sku', l.sku, 'title', l.title, 'qty', l.quantity, 'unit_price', l.unit_price,\n                 'line_total', round(l.unit_price * COALESCE(l.quantity, 1), 2), 'refunded', l.amount_refunded) ORDER BY l.id)\n                 FROM amazon_order_lines l WHERE l.amazon_order_id = a.amazon_order_id), '[]'::jsonb)) FROM amz a)\n  WHEN EXISTS (SELECT 1 FROM shp) THEN (SELECT jsonb_build_object('found', true, 'source', 'shopify', 'order_id', s.shopify_order_number, 'date', s.order_date,\n      'currency', btrim(s.currency), 'total', s.gross_revenue, 'refunded', s.total_refunded,\n      'status', concat_ws(' / ', s.financial_status, s.fulfillment_status), 'ships_to', s.shipping_country,\n      'items', COALESCE((SELECT jsonb_agg(jsonb_build_object('asin', (SELECT sp.asin FROM sku_parameters sp WHERE sp.sku = l.sku AND sp.asin IS NOT NULL LIMIT 1),\n                 'sku', l.sku, 'title', concat_ws(' · ', l.product_title, l.variant_title), 'qty', l.quantity, 'unit_price', l.unit_price,\n                 'line_total', l.line_gross, 'refunded', l.amount_refunded) ORDER BY l.id)\n                 FROM shopify_order_lines l WHERE l.shopify_order_id = s.shopify_order_id), '[]'::jsonb)) FROM shp s)\n  ELSE jsonb_build_object('found', false)\nEND AS result;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify({order_id: $json.order_id || ''})] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000072",
+      "name": "Live order (act)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        940,
+        2140
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "NBoxOKTGmqO61ZHl",
+          "name": "Finance Postgres"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ---- STAGE MACHINE: the single place that decides how a ticket moves between stages -------------------\n// Stages: inbound -> needs_order_id -> processing -> done   (+ history for old emails).\n// Every status change in this workflow goes through advance(); anything not listed here is refused.\nconst STAGES = ['inbound', 'needs_order_id', 'processing', 'done', 'history'];\nconst ACTIONS = ['replacement', 'refund', 'return'];\nconst OPEN = ['inbound', 'needs_order_id', 'processing'];\nconst RULES = {\n  // the AI drafted a reply for a ticket whose order was found / not found\n  draft_matched:   { from: STAGES, to: () => 'processing' },\n  draft_unmatched: { from: STAGES, to: (c) => (c.current === 'needs_order_id' || c.current === 'processing' ? c.current : 'inbound') },\n  // you sent an email\n  clarification_sent: { from: ['inbound', 'needs_order_id'], to: () => 'needs_order_id' },\n  action_sent:        { from: ['processing'], to: () => 'processing' },   // replacement / refund / return: stays until Amazon confirms\n  reply_sent:         { from: OPEN, to: (c) => c.current },               // plain reply: stage unchanged\n  // the panel buttons \"Start refund\" / \"Create MCF replacement\": this (not an email) starts the wait for Amazon\n  action_started: { from: ['processing'], to: () => 'processing',\n    guard: (c) => !ACTIONS.slice(0, 2).includes(c.kind) ? 'Unknown action ' + c.kind\n      : c.action_started_at ? 'A ' + c.final_action + ' was already started for this ticket.' : true },\n  // closing\n  close_without_reply: { from: OPEN, to: () => 'done',\n    guard: (c) => !ACTIONS.includes(c.final_action) || 'A ' + c.final_action + ' is still pending: it only reaches Done once Amazon confirms it.' },\n  amazon_confirmed:    { from: ['processing'], to: () => 'done',\n    guard: (c) => (ACTIONS.includes(c.final_action) && c.confirmed === true) || 'No successful Amazon response for this ticket.' },\n};\nfunction advance(current, event, ctx = {}) {\n  const cur = current || 'inbound', r = RULES[event];\n  if (!r) return { ok: false, from: cur, to: cur, event, reason: 'Unknown event ' + event };\n  if (!r.from.includes(cur)) return { ok: false, from: cur, to: cur, event, reason: event + ' is not allowed from ' + cur };\n  if (r.guard) { const g = r.guard(Object.assign({}, ctx, { current: cur })); if (g !== true) return { ok: false, from: cur, to: cur, event, reason: g }; }\n  return { ok: true, from: cur, to: r.to(Object.assign({}, ctx, { current: cur })), event };\n}\n// ----------------------------------------------------------------------------------------------------\n\nconst t = $('Load ticket (act)').first().json;\nconst body = $('App API').first().json.body || {};\nconst order = ($input.first().json || {}).result || {};\nconst kind = body.kind;\nconst r = advance(t.current_status, 'action_started', { kind, final_action: kind, action_started_at: t.action_sent_at });\nconst fail = (reason) => [{ json: { ok: false, reason, kind } }];\nif (!r.ok) return fail(r.reason);\nif (!t.order_id) return fail('Match the order first: this ticket has no order ID.');\nconst out = { ok: true, id: t.id, kind, from_stage: r.from, order_id: t.order_id, order_source: t.order_source, summary: { order_id: order.order_id || t.order_id, source: order.source || null, total: order.total || null, currency: order.currency || null, items: order.items || [] } };\nif (kind === 'refund') { out.detail = 'refund'; return [{ json: out }]; }\n// ---- replacement: build the MCF order from the order's items and the address typed in the panel -----------\n// EDIT ME if you want another naming / shipping speed. The 15-min Amazon check looks this id up.\nconst mcfId = 'Replacement-' + String(t.order_id).replace(/^#/, '');\nconst SPEED = 'Standard';\nconst a = body.address || {};\nconst need = ['name', 'line1', 'city', 'postal', 'country'].filter((k) => !String(a[k] || '').trim());\nif (need.length) return fail('Address incomplete: ' + need.join(', '));\nif (!/^[A-Za-z]{2}$/.test(String(a.country).trim())) return fail('Country must be a 2-letter code, e.g. GB');\nconst items = (order.items || []).filter((i) => i.sku);\nif (!items.length) return fail('No items with a SKU found for this order in the finance database, so the MCF order cannot be built.');\nout.detail = mcfId; out.mcf_id = mcfId;\nout.request = { sellerFulfillmentOrderId: mcfId, displayableOrderId: mcfId, displayableOrderDate: new Date().toISOString(), displayableOrderComment: 'Replacement for order ' + t.order_id,\n  shippingSpeedCategory: SPEED,\n  destinationAddress: { name: String(a.name).trim(), addressLine1: String(a.line1).trim(), addressLine2: String(a.line2 || '').trim() || undefined, city: String(a.city).trim(), stateOrRegion: String(a.state || a.city).trim(), postalCode: String(a.postal).trim(), countryCode: String(a.country).trim().toUpperCase(), phone: String(a.phone || '').trim() || undefined },\n  items: items.map((i, n) => ({ sellerSku: i.sku, sellerFulfillmentOrderItemId: 'item-' + (n + 1), quantity: Number(i.qty) || 1 })) };\nreturn [{ json: out }];"
+      },
+      "id": "00000000-0000-4000-8000-000000000073",
+      "name": "Plan action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        2140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-000000000074",
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000075",
+      "name": "Action allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1420,
+        2140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-000000000076",
+              "leftValue": "={{ $json.kind }}",
+              "rightValue": "replacement",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000077",
+      "name": "Needs MCF order?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1660,
+        2100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://amazon-spapi-proxy-production.up.railway.app/mcf/create",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "PASTE_YOUR_PROXY_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request) }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000078",
+      "name": "Create MCF order (via proxy)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1900,
+        2060
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "\nconst p = $('Plan action').first().json;\nconst res = $input.first().json; const body = res.body || {};\nconst ok = res.statusCode === 200 && body.ok === true;\nconst msg = ok ? null : ((body.error || (body.details && JSON.stringify(body.details)) || ('HTTP ' + (res.statusCode || 'no response'))) + '').slice(0, 400);\nreturn [{ json: Object.assign({}, p, { ok, reason: msg ? 'Amazon refused the MCF order: ' + msg : null }) }];"
+      },
+      "id": "00000000-0000-4000-8000-000000000079",
+      "name": "Judge MCF response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2140,
+        2060
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-000000000080",
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000081",
+      "name": "MCF created?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2380,
+        2060
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS j),\nu AS (\n  UPDATE comms_conversations c SET final_action = p.j->>'kind', action_sent_at = now(), confirmation = NULL, confirmed_at = NULL,\n    mcf_order_id = COALESCE(NULLIF(p.j->>'mcf_id', ''), c.mcf_order_id), closed_at = NULL, updated_at = now()\n  FROM p WHERE c.id = (p.j->>'id')::int AND c.status = 'processing'\n  RETURNING c.id, c.status, c.final_action, c.mcf_order_id, c.action_sent_at\n),\nl AS (INSERT INTO comms_stage_log (conversation_id, from_status, to_status, event, detail) SELECT u.id, p.j->>'from_stage', u.status, 'action_started', p.j->>'detail' FROM u, p)\nSELECT id, status, final_action, mcf_order_id, action_sent_at FROM u;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify({id: $json.id, kind: $json.kind, mcf_id: $json.mcf_id || '', from_stage: $json.from_stage, detail: $json.detail})] }}"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000082",
+      "name": "Mark action started",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2620,
+        2120
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ceRrHjkZ8Wdk0UhT",
+          "name": "Postgres Comm"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {error: $json.reason} }}",
+        "options": {
+          "responseCode": 409
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000083",
+      "name": "Respond action blocked",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1660,
+        2260
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {error: $json.reason} }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000084",
+      "name": "Respond MCF failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2620,
+        2000
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {ok: true, kind: $('Plan action').first().json.kind, mcf_order_id: $('Plan action').first().json.mcf_id || null, summary: $('Plan action').first().json.summary} }}",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000085",
+      "name": "Respond action started",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2860,
+        2120
+      ]
+    },
+    {
+      "parameters": {
         "content": "## 4. Amazon confirmation (the only way a refund / replacement ticket reaches Done)\nEvery 15 min: asks Amazon (through your SP-API proxy) whether the refund was booked, or whether the replacement MCF order was accepted. Only a successful JSON answer moves the ticket from Processing to Done, and the proof is stored on the ticket.",
         "width": 1900,
         "height": 100,
         "color": 5
       },
-      "id": "00000000-0000-4000-8000-000000000070",
-      "name": "Note 70",
+      "id": "00000000-0000-4000-8000-000000000086",
+      "name": "Note 86",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
         -20,
-        2140
+        2540
       ]
     },
     {
@@ -1444,28 +1755,28 @@
           ]
         }
       },
-      "id": "00000000-0000-4000-8000-000000000071",
+      "id": "00000000-0000-4000-8000-000000000087",
       "name": "Every 15 minutes",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
         0,
-        2340
+        2740
       ]
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT id, order_id, order_source, final_action, created_at, action_sent_at, mcf_order_id\nFROM comms_conversations\nWHERE status = 'processing' AND confirmation IS NULL AND order_id IS NOT NULL\n  AND ((final_action = 'refund' AND order_source = 'amazon') OR final_action = 'replacement')\nORDER BY action_sent_at NULLS FIRST LIMIT 25;",
+        "query": "SELECT id, order_id, order_source, final_action, created_at, action_sent_at, mcf_order_id\nFROM comms_conversations\nWHERE status = 'processing' AND confirmation IS NULL AND order_id IS NOT NULL AND action_sent_at IS NOT NULL\n  AND ((final_action = 'refund' AND order_source = 'amazon') OR final_action = 'replacement')\nORDER BY action_sent_at NULLS FIRST LIMIT 25;",
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000072",
+      "id": "00000000-0000-4000-8000-000000000088",
       "name": "Pending confirmations",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
         240,
-        2340
+        2740
       ],
       "credentials": {
         "postgres": {
@@ -1480,13 +1791,13 @@
         "mode": "runOnceForAllItems",
         "jsCode": "// ---- EDIT ME ----------------------------------------------------------------------------------\nconst PROXY = 'https://amazon-spapi-proxy-production.up.railway.app';   // your SP-API proxy\n// MCF seller fulfillment order id of the replacement you created for this ticket (change to your own naming):\nconst replacementId = (t) => t.mcf_order_id || ('Replacement-' + t.order_id);\n// -----------------------------------------------------------------------------------------------\nconst out = [];\nfor (const it of $input.all()) {\n  const t = it.json; if (!t.id) continue;\n  if (t.final_action === 'refund') out.push({ json: Object.assign({}, t, { kind: 'refund', url: PROXY + '/refund-status/' + encodeURIComponent(t.order_id) }) });\n  else if (t.final_action === 'replacement') out.push({ json: Object.assign({}, t, { kind: 'mcf', url: PROXY + '/mcf/fulfillment-orders/' + encodeURIComponent(replacementId(t)) }) });\n}\nreturn out;"
       },
-      "id": "00000000-0000-4000-8000-000000000073",
+      "id": "00000000-0000-4000-8000-000000000089",
       "name": "Plan Amazon check",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
         480,
-        2340
+        2740
       ]
     },
     {
@@ -1512,13 +1823,13 @@
           }
         }
       },
-      "id": "00000000-0000-4000-8000-000000000074",
+      "id": "00000000-0000-4000-8000-000000000090",
       "name": "Ask Amazon (via proxy)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
         720,
-        2340
+        2740
       ],
       "onError": "continueRegularOutput",
       "retryOnFail": true,
@@ -1528,15 +1839,15 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// ---- STAGE MACHINE: the single place that decides how a ticket moves between stages -------------------\n// Stages: inbound -> needs_order_id -> processing -> done   (+ history for old emails).\n// Every status change in this workflow goes through advance(); anything not listed here is refused.\nconst STAGES = ['inbound', 'needs_order_id', 'processing', 'done', 'history'];\nconst ACTIONS = ['replacement', 'refund', 'return'];\nconst OPEN = ['inbound', 'needs_order_id', 'processing'];\nconst RULES = {\n  // the AI drafted a reply for a ticket whose order was found / not found\n  draft_matched:   { from: STAGES, to: () => 'processing' },\n  draft_unmatched: { from: STAGES, to: (c) => (c.current === 'needs_order_id' || c.current === 'processing' ? c.current : 'inbound') },\n  // you sent an email\n  clarification_sent: { from: ['inbound', 'needs_order_id'], to: () => 'needs_order_id' },\n  action_sent:        { from: ['processing'], to: () => 'processing' },   // replacement / refund / return: stays until Amazon confirms\n  reply_sent:         { from: OPEN, to: (c) => c.current },               // plain reply: stage unchanged\n  // closing\n  close_without_reply: { from: OPEN, to: () => 'done',\n    guard: (c) => !ACTIONS.includes(c.final_action) || 'A ' + c.final_action + ' is still pending: it only reaches Done once Amazon confirms it.' },\n  amazon_confirmed:    { from: ['processing'], to: () => 'done',\n    guard: (c) => (ACTIONS.includes(c.final_action) && c.confirmed === true) || 'No successful Amazon response for this ticket.' },\n};\nfunction advance(current, event, ctx = {}) {\n  const cur = current || 'inbound', r = RULES[event];\n  if (!r) return { ok: false, from: cur, to: cur, event, reason: 'Unknown event ' + event };\n  if (!r.from.includes(cur)) return { ok: false, from: cur, to: cur, event, reason: event + ' is not allowed from ' + cur };\n  if (r.guard) { const g = r.guard(Object.assign({}, ctx, { current: cur })); if (g !== true) return { ok: false, from: cur, to: cur, event, reason: g }; }\n  return { ok: true, from: cur, to: r.to(Object.assign({}, ctx, { current: cur })), event };\n}\n// ----------------------------------------------------------------------------------------------------\n\nconst t = $('Plan Amazon check').item.json;\nconst res = $input.item.json; const body = res.body || {};\nlet confirmed = false, evidence = null;\nif (res.statusCode === 200 && body.ok === true) {\n  if (t.kind === 'refund') {\n    const evs = (body.data && body.data.refundEvents) || [];\n    const since = new Date(t.created_at).getTime();\n    const fresh = evs.filter((e) => e.postedDate && new Date(e.postedDate).getTime() >= since);   // a refund booked after the customer first wrote\n    confirmed = body.data && body.data.refunded === true && fresh.length > 0;\n    evidence = { amazonOrderId: body.data && body.data.amazonOrderId, refundEvents: fresh.slice(0, 5) };\n  } else {\n    const fo = body.data && body.data.payload && body.data.payload.fulfillmentOrder;\n    const status = fo && fo.fulfillmentOrderStatus;\n    confirmed = ['RECEIVED', 'PLANNING', 'PROCESSING', 'COMPLETE', 'COMPLETE_PARTIALLED'].includes(status);\n    evidence = fo ? { sellerFulfillmentOrderId: fo.sellerFulfillmentOrderId, fulfillmentOrderId: fo.fulfillmentOrderId, status, receivedDate: fo.receivedDate } : null;\n  }\n}\nconst r = advance('processing', 'amazon_confirmed', { final_action: t.final_action, confirmed });\nreturn [{ json: { id: t.id, ok: r.ok, reason: r.reason || null, proof: { kind: t.kind, http_status: res.statusCode || null, checked_at: new Date().toISOString(), evidence } } }];"
+        "jsCode": "// ---- STAGE MACHINE: the single place that decides how a ticket moves between stages -------------------\n// Stages: inbound -> needs_order_id -> processing -> done   (+ history for old emails).\n// Every status change in this workflow goes through advance(); anything not listed here is refused.\nconst STAGES = ['inbound', 'needs_order_id', 'processing', 'done', 'history'];\nconst ACTIONS = ['replacement', 'refund', 'return'];\nconst OPEN = ['inbound', 'needs_order_id', 'processing'];\nconst RULES = {\n  // the AI drafted a reply for a ticket whose order was found / not found\n  draft_matched:   { from: STAGES, to: () => 'processing' },\n  draft_unmatched: { from: STAGES, to: (c) => (c.current === 'needs_order_id' || c.current === 'processing' ? c.current : 'inbound') },\n  // you sent an email\n  clarification_sent: { from: ['inbound', 'needs_order_id'], to: () => 'needs_order_id' },\n  action_sent:        { from: ['processing'], to: () => 'processing' },   // replacement / refund / return: stays until Amazon confirms\n  reply_sent:         { from: OPEN, to: (c) => c.current },               // plain reply: stage unchanged\n  // the panel buttons \"Start refund\" / \"Create MCF replacement\": this (not an email) starts the wait for Amazon\n  action_started: { from: ['processing'], to: () => 'processing',\n    guard: (c) => !ACTIONS.slice(0, 2).includes(c.kind) ? 'Unknown action ' + c.kind\n      : c.action_started_at ? 'A ' + c.final_action + ' was already started for this ticket.' : true },\n  // closing\n  close_without_reply: { from: OPEN, to: () => 'done',\n    guard: (c) => !ACTIONS.includes(c.final_action) || 'A ' + c.final_action + ' is still pending: it only reaches Done once Amazon confirms it.' },\n  amazon_confirmed:    { from: ['processing'], to: () => 'done',\n    guard: (c) => (ACTIONS.includes(c.final_action) && c.confirmed === true) || 'No successful Amazon response for this ticket.' },\n};\nfunction advance(current, event, ctx = {}) {\n  const cur = current || 'inbound', r = RULES[event];\n  if (!r) return { ok: false, from: cur, to: cur, event, reason: 'Unknown event ' + event };\n  if (!r.from.includes(cur)) return { ok: false, from: cur, to: cur, event, reason: event + ' is not allowed from ' + cur };\n  if (r.guard) { const g = r.guard(Object.assign({}, ctx, { current: cur })); if (g !== true) return { ok: false, from: cur, to: cur, event, reason: g }; }\n  return { ok: true, from: cur, to: r.to(Object.assign({}, ctx, { current: cur })), event };\n}\n// ----------------------------------------------------------------------------------------------------\n\nconst t = $('Plan Amazon check').item.json;\nconst res = $input.item.json; const body = res.body || {};\nlet confirmed = false, evidence = null;\nif (res.statusCode === 200 && body.ok === true) {\n  if (t.kind === 'refund') {\n    const evs = (body.data && body.data.refundEvents) || [];\n    const since = new Date(t.created_at).getTime();\n    const fresh = evs.filter((e) => e.postedDate && new Date(e.postedDate).getTime() >= since);   // a refund booked after the customer first wrote\n    confirmed = body.data && body.data.refunded === true && fresh.length > 0;\n    evidence = { amazonOrderId: body.data && body.data.amazonOrderId, refundEvents: fresh.slice(0, 5) };\n  } else {\n    const fo = body.data && body.data.payload && body.data.payload.fulfillmentOrder;\n    const status = fo && fo.fulfillmentOrderStatus;\n    confirmed = ['RECEIVED', 'PLANNING', 'PROCESSING', 'COMPLETE', 'COMPLETE_PARTIALLED'].includes(status);\n    evidence = fo ? { sellerFulfillmentOrderId: fo.sellerFulfillmentOrderId, fulfillmentOrderId: fo.fulfillmentOrderId, status, receivedDate: fo.receivedDate } : null;\n  }\n}\nconst r = advance('processing', 'amazon_confirmed', { final_action: t.final_action, confirmed });\nreturn [{ json: { id: t.id, ok: r.ok, reason: r.reason || null, proof: { kind: t.kind, http_status: res.statusCode || null, checked_at: new Date().toISOString(), evidence } } }];"
       },
-      "id": "00000000-0000-4000-8000-000000000075",
+      "id": "00000000-0000-4000-8000-000000000091",
       "name": "Judge Amazon response",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
         960,
-        2340
+        2740
       ]
     },
     {
@@ -1550,7 +1861,7 @@
           },
           "conditions": [
             {
-              "id": "00000000-0000-4000-8000-000000000076",
+              "id": "00000000-0000-4000-8000-000000000092",
               "leftValue": "={{ $json.ok === true }}",
               "rightValue": "",
               "operator": {
@@ -1564,13 +1875,13 @@
         },
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000077",
+      "id": "00000000-0000-4000-8000-000000000093",
       "name": "Confirmed by Amazon?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
         1200,
-        2340
+        2740
       ]
     },
     {
@@ -1581,13 +1892,13 @@
           "queryReplacement": "={{ [JSON.stringify({id: $json.id, proof: $json.proof})] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000078",
+      "id": "00000000-0000-4000-8000-000000000094",
       "name": "Mark done (Amazon confirmed)",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
         1440,
-        2300
+        2700
       ],
       "credentials": {
         "postgres": {
@@ -1604,24 +1915,24 @@
         "height": 100,
         "color": 6
       },
-      "id": "00000000-0000-4000-8000-000000000079",
-      "name": "Note 79",
+      "id": "00000000-0000-4000-8000-000000000095",
+      "name": "Note 95",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
         -20,
-        2580
+        3100
       ]
     },
     {
       "parameters": {},
-      "id": "00000000-0000-4000-8000-000000000080",
+      "id": "00000000-0000-4000-8000-000000000096",
       "name": "Run history scan",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
       "position": [
         0,
-        2780
+        3300
       ]
     },
     {
@@ -1629,13 +1940,13 @@
         "mode": "runOnceForAllItems",
         "jsCode": "// ---- EDIT ME: what the one-off history scan should read ------------------------------------\nconst AFTER = '2025/01/01';                 // only emails received after this date (YYYY/MM/DD)\nconst LIMIT = 2000;                         // max emails to read in one run; raise it for a bigger mailbox\nconst SUBJECT = 'New customer message';     // Shopify contact-form subject (customer replies keep it as \"Re: ...\")\n// -----------------------------------------------------------------------------------------------\nreturn [{ json: { query: 'subject:\"' + SUBJECT + '\" -from:me after:' + AFTER, limit: LIMIT } }];\n"
       },
-      "id": "00000000-0000-4000-8000-000000000081",
+      "id": "00000000-0000-4000-8000-000000000097",
       "name": "Config",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
         240,
-        2780
+        3300
       ]
     },
     {
@@ -1650,13 +1961,13 @@
         },
         "options": {}
       },
-      "id": "00000000-0000-4000-8000-000000000082",
+      "id": "00000000-0000-4000-8000-000000000098",
       "name": "Gmail: read old emails",
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
       "position": [
         480,
-        2780
+        3300
       ],
       "credentials": {
         "gmailOAuth2": {
@@ -1670,13 +1981,13 @@
         "mode": "runOnceForAllItems",
         "jsCode": "// Normalise a Gmail message into {thread_id, message_id, from_email, from_name, subject, body, amazon_ids, shopify_nums}\nconst addrOf = (v) => {\n  if (!v) return { email: '', name: '' };\n  if (typeof v === 'string') {\n    const m = v.match(/^\\s*\"?([^\"<]*?)\"?\\s*<([^>]+)>\\s*$/);\n    return m ? { name: m[1].trim(), email: m[2].trim().toLowerCase() } : { name: '', email: v.trim().toLowerCase() };\n  }\n  const first = (v.value && v.value[0]) || (Array.isArray(v) ? v[0] : v);\n  return { email: String((first && first.address) || '').toLowerCase(), name: (first && first.name) || '' };\n};\nconst htmlToText = (h) => String(h || '')\n  .replace(/<(style|script)[\\s\\S]*?<\\/\\1>/gi, ' ')\n  .replace(/<br\\s*\\/?>|<\\/p>|<\\/div>|<\\/tr>/gi, '\\n')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, \"'\").replace(/&quot;/g, '\"')\n  .replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim();\nconst dropQuoted = (t) => {\n  const lines = String(t || '').replace(/\\r/g, '').split('\\n');\n  const out = [];\n  for (const line of lines) {\n    if (/^(On .+wrote:|El .+escribi[oó]:|Le .+a [eé]crit\\s?:|-{2,}\\s*Original Message|_{5,})/i.test(line.trim())) break;\n    if (/^\\s*>/.test(line)) continue;\n    out.push(line);\n  }\n  return out.join('\\n').trim();\n};\n\nconst results = [];\nfor (const item of $input.all()) {\n  const j = item.json;\n  let from = addrOf(j.from || j.From);\n  const reply = addrOf(j.replyTo || j['reply-to'] || (j.headers && j.headers['reply-to']));\n  const bodyRaw = j.text || htmlToText(j.html) || j.snippet || '';\n\n  // Shopify contact-form notifications (from mailer@shopify.com) hold the customer in labelled fields:\n  //   Name: ... / Email: ... / Body: ...   (Reply-To is used as a fallback)\n  let formBody = null;\n  if (/shopify/i.test(from.email)) {\n    const field = (label) => { const m = bodyRaw.match(new RegExp(label + ':[ \\\\t]*\\\\n?[ \\\\t]*([^\\\\n]+)', 'i')); return m ? m[1].trim() : ''; };\n    const formEmail = ((field('Email').match(/[\\w.+-]+@[\\w-]+\\.[\\w.-]+/) || [])[0] || '').toLowerCase();\n    const formName = field('Name');\n    const bm = bodyRaw.match(/(?:^|\\n)[ \\t]*(?:Body|Comment|Comments|Message|Mensaje):[ \\t]*\\n?([\\s\\S]*)$/i);\n    if (bm) formBody = bm[1].split(/\\n[ \\t]*(?:To reply to this|Reply to this email|This message was sent|Sent from your|Powered by Shopify)/i)[0].trim();\n    if (formEmail) from = { email: formEmail, name: formName || from.name };\n    else if (reply.email) from = { email: reply.email, name: reply.name || formName || from.name };\n    else { const m = (bodyRaw.match(/[\\w.+-]+@[\\w-]+\\.[\\w.-]+/g) || []).find((e) => !/shopify/i.test(e)); if (m) from = { email: m.toLowerCase(), name: formName || from.name }; }\n  } else if (reply.email && /^(mailer|no-?reply|notifications?)@/i.test(from.email)) {\n    from = { email: reply.email, name: reply.name || from.name };\n  }\n\n  const threadId = j.threadId;\n  if (!threadId || !from.email || /mailer-daemon|postmaster/i.test(from.email)) continue;\n\n  const subject = String(j.subject || j.Subject || '(no subject)').trim();\n  const body = (formBody ? formBody : dropQuoted(bodyRaw)).slice(0, 6000) || bodyRaw.slice(0, 6000);\n  const hay = subject + '\\n' + body;\n\n  const amazon_ids = [...new Set(hay.match(/\\b\\d{3}-\\d{7}-\\d{7}\\b/g) || [])];\n  const nums = new Set();\n  for (const m of hay.matchAll(/#\\s?(\\d{4,7})\\b/g)) nums.add(m[1]);\n  for (const m of hay.matchAll(/\\b(?:order|pedido|bestellung|commande|ordine)\\b\\D{0,14}(\\d{4,7})\\b/gi)) nums.add(m[1]);\n\n  results.push({\n    json: {\n      thread_id: threadId,\n      message_id: j.id,\n      from_email: from.email,\n      from_name: from.name || from.email.split('@')[0],\n      subject,\n      body,\n      sent_at: (j.date && !isNaN(new Date(j.date)) ? new Date(j.date).toISOString() : (j.internalDate ? new Date(Number(j.internalDate)).toISOString() : null)),\n      amazon_ids,\n      shopify_nums: [...nums],\n    },\n  });\n}\nreturn results;\n"
       },
-      "id": "00000000-0000-4000-8000-000000000083",
+      "id": "00000000-0000-4000-8000-000000000099",
       "name": "Parse old email",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
         720,
-        2780
+        3300
       ]
     },
     {
@@ -1687,13 +1998,13 @@
           "queryReplacement": "={{ [JSON.stringify($json)] }}"
         }
       },
-      "id": "00000000-0000-4000-8000-000000000084",
+      "id": "00000000-0000-4000-8000-000000000100",
       "name": "Save to history",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
         960,
-        2780
+        3300
       ],
       "credentials": {
         "postgres": {
@@ -1894,6 +2205,13 @@
         [
           {
             "node": "Ticket order",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Load ticket (act)",
             "type": "main",
             "index": 0
           }
@@ -2227,6 +2545,126 @@
         [
           {
             "node": "Respond order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load ticket (act)": {
+      "main": [
+        [
+          {
+            "node": "Live order (act)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Live order (act)": {
+      "main": [
+        [
+          {
+            "node": "Plan action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan action": {
+      "main": [
+        [
+          {
+            "node": "Action allowed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action allowed?": {
+      "main": [
+        [
+          {
+            "node": "Needs MCF order?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond action blocked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs MCF order?": {
+      "main": [
+        [
+          {
+            "node": "Create MCF order (via proxy)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark action started",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create MCF order (via proxy)": {
+      "main": [
+        [
+          {
+            "node": "Judge MCF response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge MCF response": {
+      "main": [
+        [
+          {
+            "node": "MCF created?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MCF created?": {
+      "main": [
+        [
+          {
+            "node": "Mark action started",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond MCF failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark action started": {
+      "main": [
+        [
+          {
+            "node": "Respond action started",
             "type": "main",
             "index": 0
           }

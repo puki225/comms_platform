@@ -31,7 +31,7 @@ Shopify ──forward──▶ Gmail ──▶ n8n ──▶ Postgres ◀── 
 ## Setup
 
 ### 1. Database
-Run `sql/schema.sql` in the Railway Postgres that should hold the board (re-running it upgrades an older install to support History) (Railway → Postgres → Data → Query, or `psql $DATABASE_URL -f sql/schema.sql`). Order details (items sold, order total, purchase date) are read from your **finance database** (the other Postgres service) with a second credential, read-only access is enough: `amazon_orders`, `amazon_order_lines`, `amazon_customer_returns`, `shopify_orders`, `shopify_order_lines`, `mcf_order_mapping`. If both live in the same database, point both credentials at it.
+Run `sql/schema.sql` in the Postgres Comm that should hold the board (re-running it upgrades an older install to support History) (Railway → Postgres → Data → Query, or `psql $DATABASE_URL -f sql/schema.sql`). Order details (items sold, order total, purchase date) are read from your **finance database** (the other Postgres service) with a second credential, read-only access is enough: `amazon_orders`, `amazon_order_lines`, `amazon_customer_returns`, `shopify_orders`, `shopify_order_lines`, `mcf_order_mapping`. If both live in the same database, point both credentials at it.
 
 ### 1b. Clean out unrelated emails (only if the database already filled up with everything)
 Run `sql/cleanup-noise.sql` (step 1 shows counts, step 2 deletes everything that isn't a "New customer message" thread).
@@ -44,7 +44,7 @@ Shopify admin → Settings → Notifications → Sender email / customer email f
 2. Create 3 credentials and select them on the nodes that show a warning:
    - **Gmail OAuth2** (nodes: `Gmail inbound` and the history scan; it only *reads*)
    - **SMTP** for your official Zoho address, named "Zoho SMTP" (node `Send email`): host `smtp.zoho.com` (`smtp.zoho.eu` / `.in` / `.com.au` depending on your Zoho region), port `465`, SSL on, user = your full Zoho address, password = a Zoho **app-specific password** (Zoho → Security → App passwords)
-   - **Postgres** pointing at the comms DB (every `Postgres` node except the finance ones; name it "Railway Postgres")
+   - **Postgres** pointing at the comms DB (every `Postgres` node except the finance ones; name it "Postgres Comm")
    - **Postgres** pointing at the finance DB (`Lookup order`, `Lookup order (redraft)` and `Live order details`; name it "Finance Postgres")
    - **OpenAI API** (the two `OpenAI model` nodes under each `AI draft` agent). Needs an OpenAI API key with billing enabled.
 3. Open the **App API** webhook node and change its **Path** from `comms-api` to a long random string (e.g. `comms-8f3k2p9x7q1m4z6w`). That path is the only secret: keep it private and set the same value as `N8N_WEBHOOK_PATH` on the Railway app service.
@@ -75,9 +75,9 @@ The app server is only a proxy to n8n; there is no database access in it. All be
 - **One ticket per customer:** the `Merge same-email tickets` node runs on every board load and folds all tickets of the same mailbox (capitals, spaces, `+tags`, Gmail dots ignored; Done ones included; History and `@shopify.com` senders excluded) into the most recent one, keeping the matched order. For different emails use **Merge with another ticket…** in the app (`Merge: pick tickets` / `move messages` / `delete folded`).
 - **Returning customers:** `Lookup thread` reuses the order matched on the customer's earlier ticket, so the AI proposes a reply straight away.
 - **Order panel:** `Live order details` reads title, ASIN, SKU, quantity, price, total and purchase date live from the finance database (SELECT only). Shopify SKUs map to ASINs via `sku_parameters`.
-- **Credentials:** "Railway Postgres" (comms DB) on every Postgres node except `Lookup order`, `Lookup order (redraft)` and `Live order details`, which use "Finance Postgres" (use a read-only database user).
+- **Credentials:** "Postgres Comm" (comms DB) on every Postgres node except `Lookup order`, `Lookup order (redraft)` and `Live order details`, which use "Finance Postgres" (use a read-only database user).
 - **Railway app variables:** only `N8N_URL` and `N8N_WEBHOOK_PATH`. Remove `DATABASE_URL` / `PG*` / `FINANCE_*` if you added them.
 - Re-running `sql/schema.sql` also removes the database triggers an earlier version installed.
 
 ### Preset the Postgres credentials (no clicking each node)
-n8n picks a Postgres credential by itself when the JSON has no credential ID, so nodes can end up on the wrong one. Fix: copy each credential's ID from its address in n8n (`…/credentials/<ID>`) and put it in the workflow JSON: every node with `"name": "Railway Postgres"` gets the comms ID, the three with `"name": "Finance Postgres"` (`Lookup order`, `Lookup order (redraft)`, `Live order details`) get the finance ID. The paste page does this for you: enter both IDs at its top and use the workflow's **Copy** button.
+n8n picks a Postgres credential by itself when the JSON has no credential ID, so nodes can end up on the wrong one. Fix: copy each credential's ID from its address in n8n (`…/credentials/<ID>`) and put it in the workflow JSON: every node with `"name": "Postgres Comm"` gets the comms ID, the three with `"name": "Finance Postgres"` (`Lookup order`, `Lookup order (redraft)`, `Live order details`) get the finance ID. The paste page does this for you: enter both IDs at its top and use the workflow's **Copy** button.

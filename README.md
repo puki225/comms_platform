@@ -69,6 +69,9 @@ Open the Railway URL in **Safari → Share → Add to Home Screen**. There is no
 ### Sending from Zoho
 Replies go out from your official Zoho address, with `Reply-To` set to your Gmail. Edit the two constants in the `Mail settings (EDIT ME)` node: `FROM` (your Zoho address or an alias on that account) and `REPLY_TO` (the Gmail that receives Shopify's forwards). A customer's answer lands in Gmail as a new thread; the board attaches it to their open "Order ID" conversation by email address.
 
+### Returning customers keep their order
+Re-run `sql/schema.sql` once: it adds a small Postgres trigger so a new ticket from an email address that already has a matched order starts with that order, and the AI proposes a reply straight away instead of asking for the order ID again. When tickets are merged, the matched order is kept too.
+
 ### One ticket per customer (handled by the Railway app + Postgres, not n8n)
 The app's server joins tickets itself, straight in the comms database, so changing it never needs a workflow re-import:
 - **Automatic:** every time the board loads, all tickets (Inbound, Order ID and Done) from the same email address are folded into the most recently active one; if any of them was still open the merged ticket is open. History and mail from `@shopify.com` are left alone.

@@ -91,3 +91,6 @@ The app server is only a proxy to n8n; there is no database access in it. All be
 
 ### Preset the Postgres credentials (no clicking each node)
 n8n picks a Postgres credential by itself when the JSON has no credential ID, so nodes can end up on the wrong one. Fix: copy each credential's ID from its address in n8n (`…/credentials/<ID>`) and put it in the workflow JSON: every node with `"name": "Postgres Comm"` gets the comms ID, the three with `"name": "Finance Postgres"` (`Lookup order`, `Lookup order (redraft)`, `Live order details`) get the finance ID. The paste page does this for you: enter both IDs at its top and use the workflow's **Copy** button.
+
+## Database access for debugging
+`postgres-access/` is a small **read-only** HTTPS proxy for the comms Postgres (same endpoints as the finance one: `/tables`, `/schema/:table`, `/query`). See `postgres-access/README.md`. Deploy it as a separate Railway service with Root Directory `postgres-access`.

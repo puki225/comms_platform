@@ -47,6 +47,8 @@ main{flex:1;overflow:hidden;position:relative}
 .card{display:block;width:100%;text-align:left;position:relative;overflow:hidden;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 16px 14px;margin-bottom:10px;transition:border-color .2s}
 .card::before{content:'';position:absolute;top:0;left:0;right:0;height:2px;background:var(--accent);opacity:.6}
 .card.s-needs_order_id::before{background:var(--warn)} .card.s-processing::before{background:var(--accent2)} .card.s-done::before{background:var(--ok)} .card.s-history::before{background:var(--mute)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#ff3b30;box-shadow:0 0 0 2px var(--card);margin-right:7px;flex-shrink:0;vertical-align:middle}
+.tab .dot{width:8px;height:8px;margin:0 0 0 5px;box-shadow:none}
 .card:active{border-color:var(--line2);transform:scale(.99)}
 .card .top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
 .card .name{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -219,17 +221,18 @@ function badgesFor(c) {
   return b;
 }
 function renderBoard() {
+  try { const n = S.items.filter((c) => c.unread).length; if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()); } catch (e) {}   // number on the home-screen icon, like WhatsApp
   const tabs = $('tabs'), board = $('board'); tabs.replaceChildren(); board.replaceChildren();
   for (const col of COLS) {
-    const items = S.items.filter((c) => c.status === col.id);
+    const items = S.items.filter((c) => c.status === col.id).sort((a, b) => (b.unread ? 1 : 0) - (a.unread ? 1 : 0));   // red dots first (the list keeps its newest-first order otherwise)
     const count = col.id === 'history' ? S.hist.total : items.length;
-    tabs.append(h('button', { class: 'tab' + (S.tab === col.id ? ' on' : ''), onclick: () => { S.tab = col.id; renderBoard(); if (col.id === 'history' && !S.hist.loaded) loadHistory(true); } }, col.label, h('b', {}, count)));
+    tabs.append(h('button', { class: 'tab' + (S.tab === col.id ? ' on' : ''), onclick: () => { S.tab = col.id; renderBoard(); if (col.id === 'history' && !S.hist.loaded) loadHistory(true); } }, col.label, h('b', {}, count), items.some((c) => c.unread) ? h('i', { class: 'dot', title: 'New message' }) : null));
     const el = h('section', { class: 'col' + (S.tab === col.id ? ' on' : '') }, h('h2', {}, col.label + ' · ' + count));
     if (col.id === 'history') { historyCol(el); board.append(el); continue; }
     if (!items.length) el.append(h('div', { class: 'empty' }, col.id === 'done' ? 'Nothing finished yet.' : 'All clear ✨'));
     for (const c of items) {
       el.append(h('button', { class: 'card s-' + c.status, onclick: () => openConv(c.id) },
-        h('div', { class: 'top' }, h('span', { class: 'name' }, c.customer_name || c.customer_email), h('span', { class: 'time' }, ago(c.last_message_at))),
+        h('div', { class: 'top' }, h('span', { class: 'name' }, c.unread ? h('i', { class: 'dot', title: 'New message' }) : null, c.customer_name || c.customer_email), h('span', { class: 'time' }, ago(c.last_message_at))),
         c.snippet ? h('div', { class: 'snip' }, c.snippet) : null,
         h('div', { class: 'badges' }, badgesFor(c).map(([t, k]) => h('span', { class: 'badge ' + k }, t)))));
     }
@@ -243,6 +246,7 @@ async function openConv(id) {
   $('sheet').classList.add('on'); renderSheet();
   try {
     S.detail = (await api('get', { id })).result; S.related = 0; S.order = null;
+    const seen = S.items.find((x) => x.id === id); if (seen && seen.unread) { seen.unread = false; renderBoard(); }   // opening clears the red dot (the server did too)
     api('order', { id }).then((r) => { if (S.open === id && r && r.found) { S.order = r; S.orderFor = id; renderSheet(); } }).catch(() => {});
     api('related', { id }).then((r) => { if (S.open === id) { S.related = r.related || 0; if (S.related) renderSheet(); } }).catch(() => {});
     const c = S.detail.conversation;

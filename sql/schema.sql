@@ -59,6 +59,7 @@ ALTER TABLE comms_conversations ADD COLUMN IF NOT EXISTS action_sent_at TIMESTAM
 ALTER TABLE comms_conversations ADD COLUMN IF NOT EXISTS confirmation   JSONB;         -- Amazon's proof (set only when Amazon answered successfully)
 ALTER TABLE comms_conversations ADD COLUMN IF NOT EXISTS confirmed_at   TIMESTAMPTZ;
 ALTER TABLE comms_conversations ADD COLUMN IF NOT EXISTS mcf_order_id   TEXT;          -- optional: MCF seller fulfillment order id of the replacement
+ALTER TABLE comms_conversations ADD COLUMN IF NOT EXISTS unread         BOOLEAN NOT NULL DEFAULT false;   -- red dot: a customer message you have not opened yet
 
 CREATE TABLE IF NOT EXISTS comms_stage_log (
   id              BIGSERIAL PRIMARY KEY,

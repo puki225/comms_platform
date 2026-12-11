@@ -136,3 +136,18 @@ WHERE direction = 'in' AND body LIKE 'You received a new message%'
 UPDATE comms_conversations c SET final_action = 'reply', action_sent_at = NULL
 WHERE c.status = 'processing' AND c.final_action IN ('refund', 'replacement', 'return') AND c.confirmation IS NULL
   AND NOT EXISTS (SELECT 1 FROM comms_stage_log l WHERE l.conversation_id = c.id AND l.event = 'action_started');
+
+-- ---- Repair: replies that landed in History tickets because they arrived in the thread of an email WE sent ----
+-- (each email sent from the app starts its own Gmail thread, named after the sent message). Fold them into the ticket we sent from.
+INSERT INTO comms_thread_aliases (gmail_thread_id, conversation_id)
+SELECT h.gmail_thread_id, m.conversation_id
+FROM comms_conversations h JOIN comms_messages m ON m.gmail_message_id = h.gmail_thread_id AND m.direction = 'out'
+WHERE h.status = 'history' AND h.id <> m.conversation_id AND h.gmail_thread_id IS NOT NULL
+ON CONFLICT (gmail_thread_id) DO NOTHING;
+
+UPDATE comms_messages mm SET conversation_id = m.conversation_id
+FROM comms_conversations h JOIN comms_messages m ON m.gmail_message_id = h.gmail_thread_id AND m.direction = 'out'
+WHERE mm.conversation_id = h.id AND h.status = 'history' AND h.id <> m.conversation_id;
+
+DELETE FROM comms_conversations h
+WHERE h.status = 'history' AND NOT EXISTS (SELECT 1 FROM comms_messages x WHERE x.conversation_id = h.id);
